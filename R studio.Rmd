@@ -18,7 +18,9 @@ head(npx)
 meta <- read_csv("data/sample_metadata.csv")
 head(metadata)
 head(meta)
+#Wat we hier hebben gedaan is de data inlezen en hem een andere benaming geven zodat het korter is, met head bekijken we de eerste rijen van de dataset. (Kara)
 ```
+
 
 ```{r}
 annot %>% filter(protein %in% c("IL1B","IL6","TNF","IL18","IFNG","CXCL8")) %>%
@@ -232,3 +234,451 @@ str(metadata)
 ```
 
 >>>>>>> 17bbfc2488ff231d3947d5ac11842cd27a5cc009
+
+
+
+
+
+
+
+
+
+
+
+
+
+```{r}
+#Ik schrijf vanaf hier even vanalles opnieuw zodat het misschien handiger is om te hergebruiken later voor het indienen
+#Dit is een voorbereidingsstap waar we packages gaan installeren die we wellicht zullen moeten gebruiken later in onze code.
+install.packages(c("tidyverse", "naniar", "skimr", "moments"))
+
+#Packages inladen
+library(tidyverse)
+library(naniar)
+library(skimr)
+library(moments)
+
+#Hier kiezen we voor een algemeen thema in de plots die we zullen maken, we kunnen dit later per plot steeds aanpassen dus is gewoon een algemeenheid voor nu.
+theme_set(theme_classic())
+
+#Dit is voor de reproduceerbaarhied, er zal bij elke run dezelfde uitkomst komen. Dit is handig omdat we met meerdere mensen aan deze code werken en zo hebben we allen dezelfde resultaten.
+set.seed(2026)
+
+#Helper function: robust z-score. Robuuste z-score: hoeveel "robuuste standaardafwijkingen" ligt een waarde van de mediaan? Gewone z-score = (x - gemiddelde) / SD. Maar een gemiddelde en SD worden zelf sterk beïnvloed door outliers. Mediaan en MAD (median absolute deviation) niet. Daarom gebruiken we die om outliers op te sporen (les 2). na.rm = TRUE -> negeer ontbrekende waarden (NA).
+robust_z <- function(x) {
+  s <- mad(x, na.rm = TRUE)
+    if (is.na(s) || s == 0) { return(rep(NA_real_, length(x))) }
+    (x - median(x, na.rm = TRUE)) / s
+}
+```
+
+
+```{r}
+#ik heb data/ toegevoegd voor de reads zodat ze nu in de nieuwe file kunnen worden ingelezen anders kon het niet bij mij
+#ik heb ook de heads anders geschreven met de nieuwe naam want anders lukt het niet 
+library(tidyverse)
+annot <- read_csv("data/protein_annotation.csv")
+head(annot)
+npx <- read_csv("data/proteins_npx_raw.csv")
+head(npx)
+meta <- read_csv("data/sample_metadata.csv")
+head(meta)
+#Wat we hier hebben gedaan is de data inlezen en hem een andere benaming geven zodat het korter is, met head bekijken/inspecteren we de eerste rijen van de dataset. Dit is gewoon wat voorbereiding.
+
+#We kunnen ook de dimensies inspecteren
+dim(annot)
+dim(npx)
+dim(meta)
+
+#Inspecteren van het type variabelen
+str(annot)
+str(npx)
+str(meta)
+
+#Algemeen overzicht per dataset
+skim(annot)
+skim(npx)
+skim(meta)
+```
+
+
+```{r}
+#Kortere en duidelijkere kolomnamen aanmaken
+meta <- meta %>%
+  mutate(
+    sample    = sample_kit_id,
+    donor     = subject.subjectGuid,
+    cohort    = cohort.cohortGuid,
+    sex       = factor(subject.biologicalSex),
+    age       = sample.subjectAgeAtDraw,
+    age_group = factor(subject.ageGroup,
+                       levels = c("Young Adult", "Older Adult")),
+    cmv       = factor(cmv_status),
+    visit     = sample.visitName,
+    days      = sample.daysSinceFirstVisit,
+    draw_year = factor(sample.drawYear),
+    batch     = factor(olink_batch_id),
+    plate     = factor(olink_plate_id)
+  )
+
+names(meta)
+
+#Controleren of de nieuwe kolommen bestaan
+meta %>%
+  select(sample, donor, sex, age, age_group, cmv, batch, plate) %>%
+  glimpse()
+
+#Aantal donoren en batches controleren
+n_distinct(meta$donor)
+n_distinct(meta$batch)
+```
+
+
+```{r}
+#Structuur van de dataset bekijken. We moeten weten hoeveel onafhankelijke personen en hoeveel metingen we hebben. Dat is belangrijk omdat meerdere samples van dezelfde donor niet als onafhankelijke observaties mogen worden behandeld.
+tibble(
+  Samples = nrow(npx),
+  Donors = n_distinct(meta$donor),
+  Proteins = ncol(npx),
+  Panels = n_distinct(annot$panel),
+  Batches = n_distinct(meta$batch)
+)
+
+#Aantal samples per donor
+meta %>%
+  count(donor) %>%
+  summarise(
+    min = min(n),
+    median = median(n),
+    max = max(n)
+  )
+
+#Welke eiwitten zitten in welke panels?
+annot %>% count(panel, sort = TRUE)
+
+#Er zijn 867 samples van 96 verschillende donoren, met doorgaans meerdere metingen per persoon. De 867 samples zijn dus niet allemaal onafhankelijk. Voor onze onderzoeksvraag willen we de relatie tussen BMI en eiwitniveaus onderzoeken, niet het effect van tijd of vaccinatie. Daarom zullen we bij voorkeur één geschikt baseline-sample per donor gebruiken.
+```
+
+
+```{r}
+#Controle van dubbele eiwitkolommen. Als ze complementaire metingen bevatten, kunnen we die samenvoegen om onnodige missing values te vermijden.
+pairs <- annot %>%
+  filter(!is.na(same_assay_as)) %>%
+  transmute(
+    naam1 = pmin(protein, same_assay_as),
+    naam2 = pmax(protein, same_assay_as)
+  ) %>%
+  distinct()
+
+pairs
+
+pairs %>%
+  mutate(
+    beide_gemeten = map2_int(
+      naam1, naam2,
+      ~ sum(!is.na(npx[, .x]) & !is.na(npx[, .y]))
+    ),
+    beide_missing = map2_int(
+      naam1, naam2,
+      ~ sum(is.na(npx[, .x]) & is.na(npx[, .y]))
+    )
+  )
+#In beide kolommen is het resultaat overal 0: voor elk sample is precies één van de twee namen ingevuld. We kunnen ze dus veilig samenvoegen. We houden de naam die het vaakst gebruikt werd (de nieuwe gennaam).
+for (i in seq_len(nrow(pairs))) {
+  a <- pairs$naam1[i]
+  b <- pairs$naam2[i]
+  #Bepaal welke naam de meeste metingen bevat
+  houd <- if (sum(!is.na(npx[[a]])) >= sum(!is.na(npx[[b]]))) a else b
+  weg <- if (houd == a) b else a
+  #Voeg de twee kolommen samen
+  npx[[houd]] <- coalesce(npx[[houd]], npx[[weg]])
+  # Verwijder de overtollige kolom
+  npx[[weg]] <- NULL
+}
+
+ncol(npx) #Ik krijg 1473, maar zouden er blijkbaar 1472 moeten zijn? 
+ncol(npx %>% select(-sample_kit_id)) #Ik heb deze bewerking uitgevoerd om tot het juiste aantal te komen, want de titel zat er ook in meegerekend.
+
+#Beperk annotatie tot de overgebleven eiwitten
+annot <- annot %>%
+  filter(protein %in% colnames(npx))
+```
+
+
+```{r}
+#Percentage ontbrekende waarden per eiwit
+na_npx <- 100 * colMeans(is.na(npx))
+
+summary(na_npx)
+
+#Missings per batch
+na_by_batch <- sapply(
+  split(as.data.frame(is.na(npx)), meta$batch),
+  colSums
+)
+
+na_by_batch[rowSums(na_by_batch) > 0, ]
+
+#Interpretatie: een tiental eiwitten ontbreekt in alle 144 samples van batch Q-04064. Ze werden in die run niet gerapporteerd (bv. gefaalde assay-QC). Dat is geen toeval maar structureel missing (afhankelijk van de batch). Een paar losse missings zijn waarschijnlijk individuele QC-fails.
+#Beslissing: eiwitten met >`r drempel$max_na_protein`% missing verwijderen. De rest houden we. Een batch-specifiek ontbrekend eiwit vullen we niet in: imputatie (mediaan, kNN, ..., les 2) over een volledige batch zou 144 verzonnen waarden opleveren. Voor PCA en clustering gebruiken we enkel volledig gemeten eiwitten. Statistische modellen (Part 2–3) laten de samples met NA voor dat eiwit gewoon weg (complete-case).
+
+
+#Verdeling van het percentage metingen onder de LOD
+ggplot(annot, aes(pct_below_lod)) +
+  geom_histogram(bins = 40) +
+  labs(
+    x = "% samples below LOD",
+    y = "Number of proteins"
+  )
+
+
+#Alle eiwitten uit het Inflammation-panel
+inflammation <- annot %>%
+  filter(
+    panel == "Inflammation",
+    protein %in% colnames(npx)
+  ) %>%
+  distinct(protein, .keep_all = TRUE)
+
+#Percentage missing values rechtstreeks uit de NPX-matrix berekenen
+inflammation <- inflammation %>%
+  mutate(
+    pct_missing_data = 100 * map_dbl(
+      protein,
+      ~ mean(is.na(npx[, .x]))
+    )
+  )
+
+# Kwaliteitsdrempels definiëren
+drempel <- list(
+  max_na_protein = 20,  # Maximaal 20% ontbrekende waarden
+  max_belowLOD = 20     # Maximaal 20% metingen onder de LOD
+)
+
+#Kwaliteitsfilters toepassen
+inflammation_filtered <- inflammation %>%
+  filter(
+    pct_below_lod <= drempel$max_belowLOD,
+    pct_missing_data <= drempel$max_na_protein
+  )
+
+#Verwijder eiwitten zonder variatie
+features <- inflammation_filtered$protein
+
+features <- features[
+  map_lgl(
+    features,
+    ~ var(npx[, .x], na.rm = TRUE) > 0
+  )
+]
+
+#Hoeveel bruikbare features blijven over?
+length(features) #Het antwoord hier is 305 dus voldoende.
+
+cat("Aantal bruikbare Inflammation-features:", length(features))
+
+if (length(features) < 20) {
+  warning("Minder dan 20 features over: de featureselectie moet worden uitgebreid.")
+}
+```
+
+
+```{r}
+#Algemene verdeling van NPX-waarden
+summary(as.vector(npx))
+
+#Scheefheid per eiwit
+skew <- apply(npx[, features, drop = FALSE], 2, skewness)
+
+summary(skew)
+
+#Verdelingen van enkele geselecteerde inflammatoire eiwitten
+as_tibble(npx[, head(features, 9), drop = FALSE]) %>%
+  pivot_longer(everything()) %>%
+  ggplot(aes(value)) +
+  geom_density(fill = "grey70") +
+  facet_wrap(~ name, scales = "free") +
+  labs(x = "NPX (log2)", y = "Density")
+
+#NPX is al genormaliseerd en log2-getransformeerd. We voeren dus geen extra logtransformatie uit. Negatieve NPX-waarden zijn normaal op deze schaal. Voor lineaire regressie moeten we vooral de verdeling en de modelresiduen controleren. De eiwitwaarden hoeven niet allemaal afzonderlijk perfect normaal verdeeld te zijn.
+```
+
+
+```{r}
+#Enkel numerieke eiwitkolommen selecteren
+protein_cols <- names(npx)[
+  sapply(npx, is.numeric)
+]
+
+#Eiwitten zonder missing values
+volledig <- protein_cols[
+  colSums(is.na(npx[, protein_cols, drop = FALSE])) == 0
+]
+
+#PCA
+pca <- prcomp(
+  npx[, volledig, drop = FALSE],
+  center = TRUE,
+  scale. = TRUE
+)
+
+#Percentage verklaarde variantie
+ve <- 100 * pca$sdev^2 / sum(pca$sdev^2)
+
+#PCA-plot per batch
+pca_data <- as_tibble(pca$x[, 1:2]) %>%
+  bind_cols(meta)
+
+ggplot(pca_data, aes(PC1, PC2, colour = batch)) +
+  geom_point(alpha = 0.7) +
+  labs(
+    x = paste0("PC1 (", round(ve[1], 1), "%)"),
+    y = paste0("PC2 (", round(ve[2], 1), "%)"),
+    colour = "Batch"
+  ) +
+  theme_minimal()
+
+#Bekijken of biologische factoren samenhangen met batch
+table(meta$batch, meta$age_group)
+table(meta$batch, meta$sex)
+table(meta$batch, meta$cmv)
+
+#Conclusie: De PCA toont een duidelijke clustering van samples volgens batch. De batches verschillen ook in hun leeftijds- en geslachtsverdeling. CMV-status is relatief gelijkmatig verdeeld over de batches. We kunnen dus nog niet met zekerheid zeggen welk deel van de clustering technisch en welk deel biologisch bepaald wordt.
+```
+
+
+```{r}
+#Mediaan en spreiding van de eiwitmetingen per sample
+qc <- tibble(
+  sample = rownames(npx),
+  median_npx = apply(npx, 1, median, na.rm = TRUE),
+  iqr_npx = apply(npx, 1, IQR, na.rm = TRUE)
+) %>%
+  bind_cols(meta %>% select(donor, batch, visit))
+
+#Visualisatie
+ggplot(qc, aes(median_npx, iqr_npx, colour = batch)) +
+  geom_point(alpha = 0.7) +
+  labs(
+    x = "Median NPX per sample",
+    y = "IQR of NPX values"
+  )
+```
+
+
+```{r}
+#Ontbrekende waarden in de relevante variabelen
+meta %>%
+  summarise(
+    BMI_missing = sum(is.na(am.bmi)),
+    CMV_missing = sum(is.na(cmv)),
+    age_missing = sum(is.na(age_group)),
+    sex_missing = sum(is.na(sex)),
+    batch_missing = sum(is.na(batch))
+  )
+
+#Verdeling van BMI
+summary(meta$am.bmi)
+
+#Verdeling van CMV
+table(meta$cmv, useNA = "ifany")
+
+#Verdeling van CMV per leeftijdsgroep
+table(meta$age_group, meta$cmv)
+
+#We moeten controleren of BMI en CMV voldoende beschikbaar zijn bij dezelfde personen. Als veel waarden ontbreken, kan het aantal bruikbare donoren voor de regressie sterk dalen. Een belangrijke bijzonderheid is dat CMV-serologie mogelijk slechts één keer per persoon werd bepaald. Dat is niet noodzakelijk een fout: het kan missing by design zijn. 
+#Dit moeten we nog verder uitwerken.
+```
+
+
+```{r}
+#Selecteer de inflammatoire eiwitten
+mat <- t(scale(npx[, features, drop = FALSE]))
+
+#Verwijder eventueel eiwitten met ongeldige z-scores
+mat <- mat[complete.cases(mat), , drop = FALSE]
+
+#ComplexHeatmap installeren (indien nog niet geïnstalleerd)
+if (!requireNamespace("ComplexHeatmap", quietly = TRUE)) {
+  if (!requireNamespace("BiocManager", quietly = TRUE)) {
+    install.packages("BiocManager")
+  }
+  BiocManager::install("ComplexHeatmap")
+}
+
+#Package laden
+library(ComplexHeatmap)
+
+#Annotaties van de samples
+ha <- HeatmapAnnotation(
+  CMV = meta$cmv,
+  Age = meta$age_group,
+  Sex = meta$sex,
+  Batch = meta$batch
+)
+
+Heatmap(
+  mat,
+  name = "Z-score",
+  top_annotation = ha,
+  show_column_names = FALSE,
+  clustering_distance_columns = "pearson",
+  column_title = "Inflammatory protein profiles"
+)
+```
+
+
+```{r}
+#Dit is het deel waar we zullen bepalen wat we nodig hebben voor Part 2 en Part 3 (denk ik?)
+#Eén baseline-sample per donor
+baseline <- meta %>%
+  filter(visit == "Day 0") %>%
+  arrange(donor, days) %>%
+  group_by(donor) %>%
+  slice(1) %>%
+  ungroup()
+
+#Aantal beschikbare baseline-donoren
+nrow(baseline)
+n_distinct(baseline$donor)
+
+#Beschikbaarheid van de relevante variabelen
+baseline %>%
+  summarise(
+    donors = n_distinct(donor),
+    BMI_available = sum(!is.na(am.bmi)),
+    CMV_available = sum(!is.na(cmv)),
+    age_available = sum(!is.na(age_group)),
+    sex_available = sum(!is.na(sex)),
+    batch_available = sum(!is.na(batch))
+  )
+
+# Alleen baseline-samples met alle benodigde metadata
+analysis_meta <- baseline %>%
+  filter(
+    !is.na(am.bmi),
+    !is.na(cmv),
+    !is.na(age_group),
+    !is.na(sex),
+    !is.na(batch)
+  )
+
+# Eiwitmatrix in exact dezelfde volgorde
+analysis_npx <- npx[
+  analysis_meta$sample,
+  features,
+  drop = FALSE
+]
+
+# Controle
+stopifnot(
+  identical(rownames(analysis_npx), analysis_meta$sample)
+)
+
+cat("Aantal donoren voor analyse:", nrow(analysis_meta), "\n")
+cat("Aantal inflammatoire features:", ncol(analysis_npx))
+```
+
+
+
+
