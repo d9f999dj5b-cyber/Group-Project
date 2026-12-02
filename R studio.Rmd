@@ -10,14 +10,16 @@ date: "2026-11-19"
 #ik heb ook de heads anders geschreven met de nieuwe naam want anders lukt het niet 
 library(tidyverse)
 annot <- read_csv("data/protein_annotation.csv")
-head(protein_annotation)
 head(annot)
 npx <- read_csv("data/proteins_npx_raw.csv")
-head(proteins)
 head(npx)
 meta <- read_csv("data/sample_metadata.csv")
-head(metadata)
 head(meta)
+```
+```{r}
+#install.packages("skimr")   # slechts één keer nodig
+library(skimr)
+
 ```
 
 ```{r}
