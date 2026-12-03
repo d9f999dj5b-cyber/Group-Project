@@ -599,6 +599,33 @@ mat <- t(scale(npx[, features, drop = FALSE]))
 #Verwijder eventueel eiwitten met ongeldige z-scores
 mat <- mat[complete.cases(mat), , drop = FALSE]
 
+#misschien hier de 20 eiwitten selecteren
+top20 <- annot %>%
+  filter(panel == "Inflammation") %>%
+  filter(pct_below_lod < 20) %>%
+  arrange(pct_below_lod) %>%
+  slice(1:20)
+top20
+
+selected_proteins <- top20$assay
+selected_proteins %in% colnames(npx) #je moet 20x true krijgen
+npx20 <- npx %>%
+  select(sample_kit_id, all_of(selected_proteins))
+
+meta_small <- meta %>%
+  select(sample_kit_id,
+         am.bmi,
+         subject.ageGroup,
+         subject.biologicalSex,
+         cmv_status) %>%
+  filter(!is.na(am.bmi)) #missende (NA) BMI-waarden eruithalen
+meta_small
+
+#data samenvoegen
+data_final <- meta_small %>%
+  inner_join(npx20, by = "sample_kit_id") 
+data_final
+
 #ComplexHeatmap installeren (indien nog niet geïnstalleerd)
 if (!requireNamespace("ComplexHeatmap", quietly = TRUE)) {
   if (!requireNamespace("BiocManager", quietly = TRUE)) {
@@ -678,6 +705,9 @@ stopifnot(
 
 cat("Aantal donoren voor analyse:", nrow(analysis_meta), "\n")
 cat("Aantal inflammatoire features:", ncol(analysis_npx))
+```
+```{r}
+
 ```
 
 
