@@ -798,7 +798,11 @@ pca_bmi <- data.frame(
 
 ggplot(pca_bmi, aes(x = PC1, y = PC2, color = BMI)) +
   geom_point(size = 2, alpha = 0.7) +
-  scale_color_gradient(low = "blue", high = "red") +
+  scale_color_gradient(
+    low = "blue",
+    high = "red",
+    limits = c(19, 45)
+  ) +
   theme_minimal() +
   labs(
     title = "PCA of 20 proteins by BMI",
@@ -806,7 +810,11 @@ ggplot(pca_bmi, aes(x = PC1, y = PC2, color = BMI)) +
     y = "PC2",
     color = "BMI"
   )
+#Ook geen verband zichtbaar tussen eiwitexpressie en BMI
 
+```
+```{r}
+write.csv(data_final, "data_final.csv", row.names = FALSE)
 ```
 
 
