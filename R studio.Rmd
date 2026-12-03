@@ -817,6 +817,26 @@ ggplot(pca_bmi, aes(x = PC1, y = PC2, color = BMI)) +
 write.csv(data_final, "data_final.csv", row.names = FALSE)
 ```
 
+```{r}
+#correlatie tussen de eiwitten nagaan (verder aanvullen!)
+cor_matrix <- cor(
+  protein_data,
+  use = "complete.obs",
+  method = "spearman"
+)
+library(corrplot)
+
+corrplot(
+  cor_matrix,
+  method = "color",
+  type = "upper",
+  tl.cex = 0.6
+)
+install.packages("pheatmap")
+library(pheatmap)
+
+pheatmap(cor_matrix)
+```
 
 
 
