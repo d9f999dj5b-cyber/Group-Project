@@ -735,6 +735,78 @@ pca <- prcomp(protein_complete, scale. = TRUE)
 data_pca <- data_final %>%
   filter(if_all(all_of(selected_proteins), ~ !is.na(.)))
 
+protein_data <- data_pca %>%
+  select(all_of(selected_proteins))
+
+pca <- prcomp(protein_data, scale. = TRUE)
+
+pca_plot <- data.frame(
+  PC1 = pca$x[, 1],
+  PC2 = pca$x[, 2],
+  CMV_status = data_pca$cmv_status
+)
+
+ggplot(pca_plot, aes(x = PC1, y = PC2, color = CMV_status)) +
+  geom_point(size = 2, alpha = 0.7) +
+  theme_minimal() +
+  labs(
+    title = "PCA of 20 proteins by CMV status",
+    x = "PC1",
+    y = "PC2",
+    color = "CMV status"
+  )
+#Er lijkt geen verband te zijn tussen eiwitexpressie van de 20 inflammatoire eiwitten en CMV-status.
+
+pca_age <- data.frame(
+  PC1 = pca$x[, 1],
+  PC2 = pca$x[, 2],
+  Age_group = data_pca$subject.ageGroup
+)
+
+ggplot(pca_age, aes(x = PC1, y = PC2, color = Age_group)) +
+  geom_point(size = 2, alpha = 0.7) +
+  theme_minimal() +
+  labs(
+    title = "PCA of 20 proteins by age group",
+    x = "PC1",
+    y = "PC2",
+    color = "Age group"
+  )
+#Er lijkt een verschil te bestaan in eiwitexpressie van inflammatoire eiwitten tussen ouderen en jongere volwassenen
+
+pca_sex <- data.frame(
+  PC1 = pca$x[, 1],
+  PC2 = pca$x[, 2],
+  Sex = data_pca$subject.biologicalSex
+)
+
+ggplot(pca_sex, aes(x = PC1, y = PC2, color = Sex)) +
+  geom_point(size = 2, alpha = 0.7) +
+  theme_minimal() +
+  labs(
+    title = "PCA of 20 proteins by biological sex",
+    x = "PC1",
+    y = "PC2",
+    color = "Biological sex"
+  )
+
+pca_bmi <- data.frame(
+  PC1 = pca$x[, 1],
+  PC2 = pca$x[, 2],
+  BMI = data_pca$am.bmi
+)
+
+ggplot(pca_bmi, aes(x = PC1, y = PC2, color = BMI)) +
+  geom_point(size = 2, alpha = 0.7) +
+  scale_color_gradient(low = "blue", high = "red") +
+  theme_minimal() +
+  labs(
+    title = "PCA of 20 proteins by BMI",
+    x = "PC1",
+    y = "PC2",
+    color = "BMI"
+  )
+
 ```
 
 
