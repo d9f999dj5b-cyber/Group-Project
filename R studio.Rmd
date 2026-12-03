@@ -707,6 +707,33 @@ cat("Aantal donoren voor analyse:", nrow(analysis_meta), "\n")
 cat("Aantal inflammatoire features:", ncol(analysis_npx))
 ```
 ```{r}
+#PCA uitvoeren op de geselecteerde 20 eiwitten
+#in relatie met CMV-status:
+str(data_final) #datatypes achterhalen
+class(protein_data)
+is.data.frame(protein_data)
+
+#PCA werkt enkel op numerieke data
+protein_data <- data_final %>%
+  select(all_of(selected_proteins))
+all(sapply(protein_data, is.numeric))
+
+protein_data <- data_final %>%
+  select(all_of(selected_proteins)) %>%
+  as.data.frame()
+
+dim(protein_data)
+sum(is.na(protein_data)) #Er zijn 142 NA's
+
+protein_complete <- protein_data %>%
+  filter(complete.cases(.))
+dim(protein_complete)
+
+pca <- prcomp(protein_complete, scale. = TRUE)
+
+#nu de data-final aanpassen
+data_pca <- data_final %>%
+  filter(if_all(all_of(selected_proteins), ~ !is.na(.)))
 
 ```
 
