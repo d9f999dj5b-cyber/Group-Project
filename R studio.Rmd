@@ -481,6 +481,39 @@ cat("Aantal bruikbare Inflammation-features:", length(features))
 if (length(features) < 20) {
   warning("Minder dan 20 features over: de featureselectie moet worden uitgebreid.")
 }
+
+#Visualisatie van missing values en metingen onder LOD
+inflammation %>%
+  select(protein, pct_missing_data, pct_below_lod) %>%
+  pivot_longer(
+    cols = c(pct_missing_data, pct_below_lod),
+    names_to = "QC_measure",
+    values_to = "Percentage"
+  ) %>%
+  ggplot(aes(x = Percentage)) +
+  geom_histogram(bins = 30, fill = "grey70", colour = "white") +
+  geom_vline(xintercept = 20, linetype = "dashed", colour = "red") +
+  facet_wrap(~ QC_measure, scales = "free_y") +
+  labs(
+    x = "Percentage of measurements (%)",
+    y = "Number of proteins"
+  ) +
+  theme_classic()
+
+#Controleren van de missingness in het Inflammation panel
+summary(inflammation$pct_missing_data)
+
+#Hoeveel eiwitten hebben minstens één ontbrekende meting?
+sum(inflammation$pct_missing_data > 0)
+
+#Hoeveel eiwitten hebben meer dan 20% ontbrekende metingen?
+sum(inflammation$pct_missing_data > 20)
+
+#De eiwitten met ontbrekende metingen bekijken
+inflammation %>%
+  filter(pct_missing_data > 0) %>%
+  select(protein, pct_missing_data) %>%
+  arrange(desc(pct_missing_data))
 ```
 
 
