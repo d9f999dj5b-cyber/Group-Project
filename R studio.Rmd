@@ -405,6 +405,7 @@ annot <- annot %>%
   filter(protein %in% colnames(npx))
 ```
 
+```
 
 ```{r}
 #Percentage ontbrekende waarden per eiwit
@@ -869,6 +870,18 @@ install.packages("pheatmap")
 library(pheatmap)
 
 pheatmap(cor_matrix)
+
+
+```
+```{r}
+fit <- lm(
+  ADA ~ am.bmi * cmv_status +
+    subject.ageGroup +
+    subject.biologicalSex,
+  data = data_final
+)
+
+summary(fit)
 ```
 
 
