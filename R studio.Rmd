@@ -1319,6 +1319,43 @@ ggplot(
     y = "-log10(FDR)"
   )
 ```
+```{r}
+#controleren hvl donoren per model gebruikt worden
+results %>%
+  select(Protein, N)
+
+#modelassumpties controleren
+#Voor ADA
+fit_ADA <- fits[["ADA"]]
+
+par(mfrow = c(2, 2))
+plot(fit_ADA)
+par(mfrow = c(1, 1))
+
+#controleren of het baselinebezoek invloed heeft
+fit_ADA_visit <- lm(
+  ADA ~ am.bmi * cmv_status +
+    subject.ageGroup +
+    subject.biologicalSex +
+    visit,
+  data = data_donor
+)
+
+summary(fit_ADA_visit)
+```
+```{r}
+results %>%
+  select(
+    Protein,
+    Beta_BMI,
+    P_BMI,
+    FDR_BMI,
+    Beta_Interaction,
+    P_Interaction,
+    FDR_Interaction
+  ) %>%
+  arrange(FDR_BMI)
+```
 
 
 
