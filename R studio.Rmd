@@ -882,6 +882,7 @@ meta_small <- meta %>%
          subject.biologicalSex, cmv_status) %>%
   filter(!is.na(am.bmi))
 
+#Het enige verschil tussen data_final2 en data_final is dat deze ook de kolom donor bevat. Maar dit betekent dat we meerdere metingen per donor hebben. Dit wordt opgelost met data_donor.
 data_final2 <- meta_small %>%
   inner_join(npx20, by = "sample_kit_id")
 data_final2 %>%
@@ -898,8 +899,19 @@ data_final2 %>%
   )
 #Conclusie: 682 samples betekenen niet dat je 682 onafhankelijke deelnemers hebt. Metingen van dezelfde donor zijn onderling gerelateerd. Je kunt daarom niet zomaar een gewone statistische test uitvoeren alsof alle 682 samples onafhankelijk zijn.
 
+
+#De finale dataset_donor heeft 2 Day0s geselecteerd (Flye Year 1 Day 0 en Immune Variation Day 0). Het verschil zit niet in het tijdstip zelf, maar werd verder niet gespecifieerd. Vervolgmetingen zijn voor allebei op Day 7 and Day 90. Er zijn 84 donoren.
 data_donor <- baseline %>%
   filter(!is.na(am.bmi)) %>%
+  select(
+    sample_kit_id,
+    donor,
+    visit,
+    am.bmi,
+    cmv_status,
+    subject.ageGroup,
+    subject.biologicalSex
+  ) %>%
   inner_join(npx20, by = "sample_kit_id")
 
 data_donor %>%
@@ -917,34 +929,46 @@ data_donor %>%
 
 data_donor %>%
   count(visit)
+
 ```
 
 ```{r}
 #PCA uitvoeren op de geselecteerde 20 eiwitten
 #in relatie met CMV-status:
-str(data_final) #datatypes achterhalen
+# Datatypes controleren
+str(data_donor)
 
-#PCA werkt enkel op numerieke data
-protein_data <- data_final %>%
+# Alleen de 20 eiwitkolommen selecteren
+protein_data <- data_donor %>%
   select(all_of(selected_proteins))
+
+# Controleren of alle eiwitten numeriek zijn
 all(sapply(protein_data, is.numeric))
+
 class(protein_data)
 is.data.frame(protein_data)
 
-protein_data <- data_final %>%
+# Afmetingen en ontbrekende waarden controleren
+dim(protein_data)
+sum(is.na(protein_data))
+
+# Alleen samples behouden waarvoor alle 20 eiwitten beschikbaar zijn
+data_pca <- data_donor %>%
+  filter(if_all(all_of(selected_proteins), ~ !is.na(.)))
+
+protein_data <- data_pca %>%
   select(all_of(selected_proteins)) %>%
   as.data.frame()
 
 dim(protein_data)
-sum(is.na(protein_data)) #Er zijn 142 NA's
 
-protein_complete <- protein_data %>%
-  filter(complete.cases(.))
-dim(protein_complete)
+# PCA uitvoeren
+pca <- prcomp(protein_data, scale. = TRUE)
 
-pca <- prcomp(protein_complete, scale. = TRUE)
+```
 
-#nu de data-final aanpassen
+```{r}
+#PCA voorbereiden obv 1 observatie per donor
 data_pca <- data_final %>%
   filter(if_all(all_of(selected_proteins), ~ !is.na(.)))
 
