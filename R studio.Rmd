@@ -295,8 +295,8 @@ str(meta)
 
 #Algemeen overzicht per dataset. Geeft een uitgebreider statistisch overzicht.
 skim(annot)
-skim(npx)
-skim(meta) #Deze duurt eventjes om te runnen.
+skim(npx) #Deze duurt eventjes om te runnen.
+skim(meta) 
 ```
 
 
@@ -543,12 +543,12 @@ as_tibble(npx[, head(features, 9), drop = FALSE]) %>%
 
 
 ```{r}
-#Enkel numerieke eiwitkolommen selecteren
+#Enkel numerieke eiwitkolommen selecteren. Wrm? Omdat PCA enkel werkt met numerieke gegevens.
 protein_cols <- names(npx)[
   sapply(npx, is.numeric)
 ]
 
-#Eiwitten zonder missing values
+#Eiwitten zonder missing values. Wrm? Omdat de functie prcomp() niet kan omgaan met NA-waarden.
 volledig <- protein_cols[
   colSums(is.na(npx[, protein_cols, drop = FALSE])) == 0
 ]
@@ -563,7 +563,7 @@ pca <- prcomp(
 #Percentage verklaarde variantie
 ve <- 100 * pca$sdev^2 / sum(pca$sdev^2)
 
-#PCA-plot per batch
+#PCA-plot per batch.Punten die dicht bij elkaar liggen hebben vglbare eiwitprofielen. Als samples van dezelfde batch duidelijk samenclusteren, kan dat wijzen op een batch-effect.
 pca_data <- as_tibble(pca$x[, 1:2]) %>%
   bind_cols(meta)
 
@@ -576,35 +576,53 @@ ggplot(pca_data, aes(PC1, PC2, colour = batch)) +
   ) +
   theme_minimal()
 
-#Bekijken of biologische factoren samenhangen met batch
+#Bekijken of biologische factoren samenhangen met batch. Indien vb batch A vooral oudere personen en batch B jongere personen, kan dit ook een verklaring zijn voor de clustering in de PCA.
 table(meta$batch, meta$age_group)
 table(meta$batch, meta$sex)
 table(meta$batch, meta$cmv)
 
 #Conclusie: De PCA toont een duidelijke clustering van samples volgens batch. De batches verschillen ook in hun leeftijds- en geslachtsverdeling. CMV-status is relatief gelijkmatig verdeeld over de batches. We kunnen dus nog niet met zekerheid zeggen welk deel van de clustering technisch en welk deel biologisch bepaald wordt.
+#We zien een sterk batch-effect. Samples van bepaalde batches liggen dicht bij elkaar.
+#Interpretatie grafiek. PC1 verklaart 23,9% van de totale variantie van de eiwitgegevens, PC2 8,7%. Dus 32,6% van de totale variantie wordt weergegeven in de 2D-grafiek.(Caitlin)
+
 ```
 
 
 ```{r}
-#Mediaan en spreiding van de eiwitmetingen per sample
+#In deze blok code bekijken we of er samples zijn met afwijkende verdelingen van hun eiwitmetingen
+#Mediaan en spreiding (IQR) van de eiwitmetingen per sample
 qc <- tibble(
   sample = rownames(npx),
-  median_npx = apply(npx, 1, median, na.rm = TRUE),
+  median_npx = apply(npx, 1, median, na.rm = TRUE), #1 = berekening per rij
   iqr_npx = apply(npx, 1, IQR, na.rm = TRUE)
 ) %>%
-  bind_cols(meta %>% select(donor, batch, visit))
+  bind_cols(meta %>% select(donor, batch, visit)) #van welke persoon komt het staal, welke meetbatch, op welke bezoekmoment werd het staal afgenomen
 
-#Visualisatie
+#Visualisatie: scatterplot. Elk punt is 1 
 ggplot(qc, aes(median_npx, iqr_npx, colour = batch)) +
   geom_point(alpha = 0.7) +
   labs(
     x = "Median NPX per sample",
     y = "IQR of NPX values"
   )
+
+#Voorlopige conclusie: de meeste samples hebben een vergelijkbare spreiding, maar er zijn enkele samples met een hogere spreiding. Als we kijken naar de roze batch (Q-04064): de mediane NPX-waarden van die samples liggen dicht bij elkaar, maar de IQR-waarden verschillen duidelijk tussen die samples. 
+#Ik heb stukje code toegevoegd om de batchen onderling te vergelijken. Vooral ook om de roze batch  verder te onderzoeken.
+
+qc %>%
+  group_by(batch) %>%
+  summarise(
+    median_van_median = median(median_npx),
+    sd_van_median = sd(median_npx),
+    median_van_iqr = median(iqr_npx)
+  )
+
+#Q-04064 lijkt opnieuw af te wijken van de andere batches: lagere NPX-mediaan en lagere IQR. SD lijkt niet opvallend te verschillen.Dit versterkt het vermoeden dat er batch-gerelateerde verschillen aanwezig zijn. Let op: dit bewijst nog niet dat het uitsluitend om een technisch batch-effect gaat. Biologische verschillen tussen de groepen kunnen ook een rol spelen. (Caitlin)
 ```
 
 
 ```{r}
+#Dit codeblok is blg voor de voorbereiding van part 2
 #Ontbrekende waarden in de relevante variabelen
 meta %>%
   summarise(
@@ -615,28 +633,77 @@ meta %>%
     batch_missing = sum(is.na(batch))
   )
 
-#Verdeling van BMI
+#Verdeling van BMI. BMI ontbreekt bij 185 van de 867 samples (21,3%). Een minimumwaarde van 0 voor de BMI werd geobserveerd. Dit kan niet.
 summary(meta$am.bmi)
 
-#Verdeling van CMV
+#Verdeling van CMV. De verdeling is redelijk evenwichtig.
 table(meta$cmv, useNA = "ifany")
 
-#Verdeling van CMV per leeftijdsgroep
+#Verdeling van CMV per leeftijdsgroep. CMV-positiviteit komt in deze dataset vaker voor bij de oudere leeftijdsgroep. Dat kan relevant zijn voor een latere analyse: leeftijd en CMV-status zijn mogelijk met elkaar geassocieerd.
 table(meta$age_group, meta$cmv)
 
-#We moeten controleren of BMI en CMV voldoende beschikbaar zijn bij dezelfde personen. Als veel waarden ontbreken, kan het aantal bruikbare donoren voor de regressie sterk dalen. Een belangrijke bijzonderheid is dat CMV-serologie mogelijk slechts één keer per persoon werd bepaald. Dat is niet noodzakelijk een fout: het kan missing by design zijn. 
-#Dit moeten we nog verder uitwerken.
+#We moeten controleren of BMI en CMV voldoende beschikbaar zijn bij dezelfde personen. Als veel waarden ontbreken, kan het aantal bruikbare donoren voor de regressie sterk dalen. Een belangrijke bijzonderheid is dat CMV-serologie mogelijk slechts één keer per persoon werd bepaald. Dat is niet noodzakelijk een fout: het kan missing by design (meting werd niet verzameld).
+
+
+#We moeten nagaan of BMI en CMV bij dezelfde personen beschikbaar zijn, en of CMV inderdaad maar 1 keer per donor werd bepaald.
+# Beschikbaarheid van BMI en CMV per donor
+beschikbaarheid <- meta %>%
+  group_by(donor) %>%
+  summarise(
+    heeft_BMI = any(!is.na(am.bmi)),
+    heeft_CMV = any(!is.na(cmv)),
+    .groups = "drop"
+  )
+
+# Aantal donoren per combinatie
+table(
+  beschikbaarheid$heeft_BMI,
+  beschikbaarheid$heeft_CMV
+)
+
+# Aantal beschikbare CMV-metingen per donor
+meta %>%
+  group_by(donor) %>%
+  summarise(
+    aantal_CMV = sum(!is.na(cmv)),
+    aantal_CMV_statussen = n_distinct(cmv, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  count(aantal_CMV)
+
+beschikbaarheid %>%
+  summarise(
+    totaal_donoren = n(),
+    BMI_beschikbaar = sum(heeft_BMI),
+    CMV_beschikbaar = sum(heeft_CMV),
+    BMI_en_CMV = sum(heeft_BMI & heeft_CMV)
+  )
+
+#Conclusie: bij 77 van de 96 donoren is CMV beschikbaar bij 10 samples. CMV lijkt dus meestal over meerdere meetmomenten herhaald te zijn, en niet slechts één keer per donor gemeten. Voor een analyse op donorniveau zijn er maximaal 88 donoren waarvoor zowel BMI als CMV beschikbaar zijn.
+
+
+#BMI van donoren vergelijken tussen de verschillende meetmomenten
+meta %>%
+  filter(!is.na(am.bmi)) %>%
+  group_by(donor) %>%
+  summarise(
+    aantal_BMI_metingen = n(),
+    aantal_BMI_waarden = n_distinct(am.bmi),
+    .groups = "drop"
+  ) %>%
+  count(aantal_BMI_waarden)
+#Conclusie: De BMI is dus geen constante eigenschap in deze dataset, maar kan veranderen tijdens de opvolging van een donor. We kunnen ervoor kiezen om 1 meetmoment te gebruiken, of alle meetmomenten maar dan een statistisch model kiezen vb. mixed-effects model.
 ```
 
 
 ```{r}
 #Selecteer de inflammatoire eiwitten
-mat <- t(scale(npx[, features, drop = FALSE]))
+mat <- t(scale(npx[, features, drop = FALSE])) #t(): we willen eiwitten als rijen en samples als kolommen
 
-#Verwijder eventueel eiwitten met ongeldige z-scores
+#Verwijder eventueel eiwitten met ongeldige z-scores (zoals rijen met NA)
 mat <- mat[complete.cases(mat), , drop = FALSE]
 
-#misschien hier de 20 eiwitten selecteren
+#Hier de 20 inflammatoire eiwitten selecteren met het laagste percentage metingen onder LOD
 top20 <- annot %>%
   filter(panel == "Inflammation") %>%
   filter(pct_below_lod < 20) %>%
@@ -644,21 +711,23 @@ top20 <- annot %>%
   slice(1:20)
 top20
 
+#Dezelfde 20 eiwitten selecteren in de NPX-data 
 selected_proteins <- top20$assay
 selected_proteins %in% colnames(npx) #je moet 20x true krijgen
 npx20 <- npx %>%
   select(sample_kit_id, all_of(selected_proteins))
 
+#Metadata selecteren nodig voor de volgende analyse
 meta_small <- meta %>%
   select(sample_kit_id,
          am.bmi,
          subject.ageGroup,
          subject.biologicalSex,
          cmv_status) %>%
-  filter(!is.na(am.bmi)) #missende (NA) BMI-waarden eruithalen
+  filter(!is.na(am.bmi)) #missende (NA) BMI-waarden eruithalen. Je houdt dus 682 samples over.
 meta_small
 
-#data samenvoegen
+#De 2 datasets samenvoegen.
 data_final <- meta_small %>%
   inner_join(npx20, by = "sample_kit_id") 
 data_final
@@ -674,7 +743,7 @@ if (!requireNamespace("ComplexHeatmap", quietly = TRUE)) {
 #Package laden
 library(ComplexHeatmap)
 
-#Annotaties van de samples
+#Annotaties van de samples maken die bovenaan de heatmap verschijnen.
 ha <- HeatmapAnnotation(
   CMV = meta$cmv,
   Age = meta$age_group,
@@ -682,6 +751,7 @@ ha <- HeatmapAnnotation(
   Batch = meta$batch
 )
 
+#De heatmap maken
 Heatmap(
   mat,
   name = "Z-score",
@@ -690,12 +760,37 @@ Heatmap(
   clustering_distance_columns = "pearson",
   column_title = "Inflammatory protein profiles"
 )
+
+
+#Een heatmap van de top20 inflammatoire eiwitten
+mat20 <- t(scale(npx[, selected_proteins, drop = FALSE]))
+
+mat20 <- mat20[
+  complete.cases(mat20),
+  ,
+  drop = FALSE
+]
+
+Heatmap(
+  mat20,
+  name = "Z-score",
+  top_annotation = ha,
+  show_column_names = FALSE,
+  show_row_names = TRUE,
+  clustering_distance_columns = "pearson",
+  column_title = "Top 20 inflammatory proteins"
+)
+
+#Extra technische controle dat beide datasets evenveel samples bevatten, de samples in exact dezelfde volgorde staan en de metadata dus correct overeenkomt met de eiwitmetingen.
+identical(npx$sample_kit_id, meta$sample_kit_id) 
+
+#Conclusie:ik zie op deze figuur geen overtuigend patroon waarbij alle CMV-positieve samples, bijvoorbeeld, samen clusteren of waarbij één leeftijdsgroep duidelijk gescheiden wordt van de andere. Dat betekent niet dat CMV of leeftijd geen invloed heeft op eiwitexpressie. Het betekent alleen dat deze heatmap geen duidelijke globale scheiding op basis van die kenmerken laat zien. We mogen dus niet concluderen dat er geen biologisch verband bestaat.
 ```
 
 
 ```{r}
-#Dit is het deel waar we zullen bepalen wat we nodig hebben voor Part 2 en Part 3 (denk ik?)
-#Eén baseline-sample per donor
+#Dit is het deel waar we zullen bepalen wat we nodig hebben voor Part 2 en Part 3 
+#Eén baseline-sample per donor. Day0 wordt gekozen om te vermijden dat donoren met veel meetmomenten zwaarder doorwegen dan donoren met weinig meetmomenten.Als we alle samples gebruiken alsof het verschillende personen zijn, behandelen we herhaalde metingen ten onrechte als onafhankelijke observaties.
 baseline <- meta %>%
   filter(visit == "Day 0") %>%
   arrange(donor, days) %>%
@@ -707,7 +802,7 @@ baseline <- meta %>%
 nrow(baseline)
 n_distinct(baseline$donor)
 
-#Beschikbaarheid van de relevante variabelen
+#Beschikbaarheid van de relevante variabelen. Tellen hvl donoren een beschikbare waarde hebben voor elke variabele.
 baseline %>%
   summarise(
     donors = n_distinct(donor),
@@ -718,7 +813,7 @@ baseline %>%
     batch_available = sum(!is.na(batch))
   )
 
-# Alleen baseline-samples met alle benodigde metadata
+# Alleen baseline-samples met alle benodigde metadata. Dus de donoren waarvoor alle 5 de variabelen beschikbaar zijn behouden.
 analysis_meta <- baseline %>%
   filter(
     !is.na(am.bmi),
@@ -735,14 +830,32 @@ analysis_npx <- npx[
   drop = FALSE
 ]
 
+
 # Controle
 stopifnot(
   identical(rownames(analysis_npx), analysis_meta$sample)
 )
 
+#Het uiteindelijke aantal donoren en eiwitten.
 cat("Aantal donoren voor analyse:", nrow(analysis_meta), "\n")
 cat("Aantal inflammatoire features:", ncol(analysis_npx))
+
+
+#Hoeveel donoren worden overgehouden
+nrow(baseline)
+n_distinct(baseline$donor)
+
+analysis_meta %>%
+  summarise(
+    donors = n_distinct(donor),
+    BMI_available = sum(!is.na(am.bmi)),
+    CMV_available = sum(!is.na(cmv))
+  )
+
+nrow(analysis_meta)
+ncol(analysis_npx)
 ```
+
 ```{r}
 #PCA uitvoeren op de geselecteerde 20 eiwitten
 #in relatie met CMV-status:
