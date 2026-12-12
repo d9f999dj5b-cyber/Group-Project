@@ -791,8 +791,17 @@ identical(npx$sample_kit_id, meta$sample_kit_id)
 ```{r}
 #Dit is het deel waar we zullen bepalen wat we nodig hebben voor Part 2 en Part 3 
 #Eén baseline-sample per donor. Day0 wordt gekozen om te vermijden dat donoren met veel meetmomenten zwaarder doorwegen dan donoren met weinig meetmomenten.Als we alle samples gebruiken alsof het verschillende personen zijn, behandelen we herhaalde metingen ten onrechte als onafhankelijke observaties.
+
+# Welke verschillende visit-namen bestaan er? We zien dat er verschillende Day0 bestaan.
+unique(meta$visit)
+
+# Hoeveel samples zijn er per visit?
+meta %>%
+  count(visit, sort = TRUE)
+
+#We selecteren de verschillende Day0-bezoeken
 baseline <- meta %>%
-  filter(visit == "Day 0") %>%
+  filter(grepl("Day 0", visit)) %>%
   arrange(donor, days) %>%
   group_by(donor) %>%
   slice(1) %>%
@@ -801,6 +810,8 @@ baseline <- meta %>%
 #Aantal beschikbare baseline-donoren
 nrow(baseline)
 n_distinct(baseline$donor)
+baseline %>%
+  count(visit)
 
 #Beschikbaarheid van de relevante variabelen. Tellen hvl donoren een beschikbare waarde hebben voor elke variabele.
 baseline %>%
@@ -823,12 +834,19 @@ analysis_meta <- baseline %>%
     !is.na(batch)
   )
 
-# Eiwitmatrix in exact dezelfde volgorde
-analysis_npx <- npx[
-  analysis_meta$sample,
-  features,
-  drop = FALSE
-]
+# De juiste rijen zoeken op basis van sample-ID
+idx <- match(analysis_meta$sample, npx$sample_kit_id)
+
+# Controleren of alle samples gevonden zijn
+stopifnot(!anyNA(idx))
+
+# De overeenkomstige eiwitmetingen selecteren
+analysis_npx <- as.matrix(
+  npx[idx, features, drop = FALSE]
+)
+
+# Sample-ID's als rijnamen instellen
+rownames(analysis_npx) <- analysis_meta$sample
 
 
 # Controle
@@ -840,33 +858,78 @@ stopifnot(
 cat("Aantal donoren voor analyse:", nrow(analysis_meta), "\n")
 cat("Aantal inflammatoire features:", ncol(analysis_npx))
 
+#We hebben 95 baseline-donoren waarvan ze allemaal een beschikbare CMV-status, leeftijdsgroep, geslacht en batch hebben. 84 hebben echter een beschikbare BMI.Er vallen dus 11 donoren weg door ontbrekende BMI-waarden.
+baseline %>%
+  count(donor) %>%
+  filter(n > 1)
 
-#Hoeveel donoren worden overgehouden
-nrow(baseline)
-n_distinct(baseline$donor)
+baseline %>%
+  count(visit, cohort)
+#We zien dus dat beide Day 0-types voorkomen in beide cohorten (BR1 en BR2). Het verschil tussen de twee visitnamen wordt dus niet simpelweg verklaard door het cohort.
 
-analysis_meta %>%
+#De twee soorten Day0 vergelijken met elkaar
+baseline %>%
+  group_by(visit) %>%
   summarise(
     donors = n_distinct(donor),
-    BMI_available = sum(!is.na(am.bmi)),
-    CMV_available = sum(!is.na(cmv))
+    mean_age = mean(age, na.rm = TRUE),
+    mean_BMI = mean(am.bmi, na.rm = TRUE)
+  )
+```
+```{r}
+meta_small <- meta %>%
+  select(sample_kit_id, donor, am.bmi, subject.ageGroup,
+         subject.biologicalSex, cmv_status) %>%
+  filter(!is.na(am.bmi))
+
+data_final2 <- meta_small %>%
+  inner_join(npx20, by = "sample_kit_id")
+data_final2 %>%
+  summarise(
+    aantal_samples = n(),
+    aantal_donoren = n_distinct(donor),
+    ontbrekende_BMI = sum(is.na(am.bmi))
   )
 
-nrow(analysis_meta)
-ncol(analysis_npx)
+data_final2 %>%
+  count(donor) %>%
+  summarise(
+    donoren_met_meerdere_samples = sum(n > 1)
+  )
+#Conclusie: 682 samples betekenen niet dat je 682 onafhankelijke deelnemers hebt. Metingen van dezelfde donor zijn onderling gerelateerd. Je kunt daarom niet zomaar een gewone statistische test uitvoeren alsof alle 682 samples onafhankelijk zijn.
+
+data_donor <- baseline %>%
+  filter(!is.na(am.bmi)) %>%
+  inner_join(npx20, by = "sample_kit_id")
+
+data_donor %>%
+  summarise(
+    aantal_samples = n(),
+    aantal_donoren = n_distinct(donor),
+    ontbrekende_BMI = sum(is.na(am.bmi))
+  )
+
+data_donor %>%
+  count(donor) %>%
+  summarise(
+    donoren_met_meerdere_samples = sum(n > 1)
+  )
+
+data_donor %>%
+  count(visit)
 ```
 
 ```{r}
 #PCA uitvoeren op de geselecteerde 20 eiwitten
 #in relatie met CMV-status:
 str(data_final) #datatypes achterhalen
-class(protein_data)
-is.data.frame(protein_data)
 
 #PCA werkt enkel op numerieke data
 protein_data <- data_final %>%
   select(all_of(selected_proteins))
 all(sapply(protein_data, is.numeric))
+class(protein_data)
+is.data.frame(protein_data)
 
 protein_data <- data_final %>%
   select(all_of(selected_proteins)) %>%
