@@ -333,42 +333,46 @@ n_distinct(meta$batch) #Er zijn er 6.
 
 
 ```{r}
-#Structuur van de dataset bekijken. We moeten weten hoeveel onafhankelijke personen en hoeveel metingen we hebben. Dat is belangrijk omdat meerdere samples van dezelfde donor niet als onafhankelijke observaties mogen worden behandeld.
+#Structuur van de dataset bekijken. We moeten weten hoeveel onafhankelijke personen en hoeveel metingen we hebben. Dat is belangrijk omdat meerdere samples van dezelfde donor niet als onafhankelijke observaties mogen worden behandeld. Een tibble is een kleine tabel.
 tibble(
-  Samples = nrow(npx),
-  Donors = n_distinct(meta$donor),
-  Proteins = ncol(npx),
-  Panels = n_distinct(annot$panel),
-  Batches = n_distinct(meta$batch)
+  Samples = nrow(npx), #aantal rijen bekijken. Dit is gelijk aan aantal samples
+  Donors = n_distinct(meta$donor), #aantal unieke donoren
+  Proteins = ncol(npx), #aantal kolommen
+  Panels = n_distinct(annot$panel), #aantal verschillende eiwitpanels
+  Batches = n_distinct(meta$batch) #aantal verschillende technische batches
 )
 
 #Aantal samples per donor
 meta %>%
-  count(donor) %>%
+  count(donor) %>% #hvl rijen voor elke donor aanwezig
   summarise(
     min = min(n),
     median = median(n),
     max = max(n)
   )
 
-#Welke eiwitten zitten in welke panels?
+#Welke eiwitten zitten in welke panels? En sorteer de resultaten van hoog naar laag (sort = TRUE)
 annot %>% count(panel, sort = TRUE)
 
-#Er zijn 867 samples van 96 verschillende donoren, met doorgaans meerdere metingen per persoon. De 867 samples zijn dus niet allemaal onafhankelijk. Voor onze onderzoeksvraag willen we de relatie tussen BMI en eiwitniveaus onderzoeken, niet het effect van tijd of vaccinatie. Daarom zullen we bij voorkeur één geschikt baseline-sample per donor gebruiken.
+#Er zijn 867 samples van 96 verschillende donoren, met doorgaans meerdere metingen per persoon. De 867 samples zijn dus niet allemaal onafhankelijk. Voor onze onderzoeksvraag willen we de relatie tussen BMI en eiwitniveaus onderzoeken, niet het effect van tijd of vaccinatie. Daarom zullen we bij voorkeur één geschikt baseline-sample per donor gebruiken. Een baseline-sample is een meting op het oorspronkelijke of startmoment van de studie vóór eventuele latere opvolgingsmetingen. Deze moet nog gekozen worden.
 ```
 
 
 ```{r}
-#Controle van dubbele eiwitkolommen. Als ze complementaire metingen bevatten, kunnen we die samenvoegen om onnodige missing values te vermijden.
+#Controle van dubbele eiwitkolommen.  Als ze complementaire metingen bevatten, kunnen we die samenvoegen om onnodige missing values te vermijden.
+#Caitlin: Een fictief voorbeeld van dubbele eiwitkolommen kan zijn: IL-6 als kolom en interleukin-1 als kolom. In annot staat er een kolom same_assay_as wat betekent dat 2 eiwitnamen bij dezelfde assay (meettest) horen.
 pairs <- annot %>%
-  filter(!is.na(same_assay_as)) %>%
-  transmute(
-    naam1 = pmin(protein, same_assay_as),
-    naam2 = pmax(protein, same_assay_as)
+  filter(!is.na(same_assay_as)) %>% #geeft aan of een eiwit ook onder een andere naam voorkomt. Selecteer de rijen waarbij deze informatie niet ontbreekt (vaak staat er gwn NA)
+  transmute( #nieuwe kolommen maken
+    naam1 = pmin(protein, same_assay_as), #alfabetisch eerst voorkomende naam
+    naam2 = pmax(protein, same_assay_as) #alfabetisch laatst voorkomende naam
   ) %>%
-  distinct()
+  distinct() #verwijdert dubbele rijen
 
-pairs
+pairs #toont de gevonden eiwitparen
+
+#beide_gemeten telt hvl samples voor beide eiwitnamen tegelijk een meetwaarde hebben
+#beide_missing telt hvl samples voor beide eiwitnamen tgl een ontbrekende waarde hebben
 
 pairs %>%
   mutate(
@@ -382,6 +386,7 @@ pairs %>%
     )
   )
 #In beide kolommen is het resultaat overal 0: voor elk sample is precies één van de twee namen ingevuld. We kunnen ze dus veilig samenvoegen. We houden de naam die het vaakst gebruikt werd (de nieuwe gennaam).
+#Caitlin: Hierboven hebben we gecontroleerd op complementaire metingen. Als vb sample 1 ingevuld wordt in kolom 1, dan niet in kolom 2. Maar voor sample 2 vb omgekeerd. Maw de 2 kolommen vullen elkaar aan. Aangezien we 0 uitkomen als resultaat, kunnen we beide kolommen samenvoegen zonder metingen te verliezen.
 for (i in seq_len(nrow(pairs))) {
   a <- pairs$naam1[i]
   b <- pairs$naam2[i]
@@ -395,9 +400,9 @@ for (i in seq_len(nrow(pairs))) {
 }
 
 ncol(npx) #Ik krijg 1473, maar zouden er blijkbaar 1472 moeten zijn? 
-ncol(npx %>% select(-sample_kit_id)) #Ik heb deze bewerking uitgevoerd om tot het juiste aantal te komen, want de titel zat er ook in meegerekend.
+ncol(npx %>% select(-sample_kit_id)) #Ik heb deze bewerking uitgevoerd om tot het juiste aantal te komen, want de titel zat er ook in meegerekend. 
 
-#Beperk annotatie tot de overgebleven eiwitten
+#Beperk annotatie tot de overgebleven eiwitten. We behouden in annot alleen de eiwitten waarvan de naam nog als kolom in npx voorkomt.
 annot <- annot %>%
   filter(protein %in% colnames(npx))
 ```
