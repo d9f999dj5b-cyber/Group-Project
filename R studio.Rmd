@@ -296,7 +296,7 @@ str(meta)
 #Algemeen overzicht per dataset. Geeft een uitgebreider statistisch overzicht.
 skim(annot)
 skim(npx)
-skim(meta)
+skim(meta) #Deze duurt eventjes om te runnen.
 ```
 
 
@@ -373,6 +373,7 @@ pairs #toont de gevonden eiwitparen
 
 #beide_gemeten telt hvl samples voor beide eiwitnamen tegelijk een meetwaarde hebben
 #beide_missing telt hvl samples voor beide eiwitnamen tgl een ontbrekende waarde hebben
+#volgende code per sessie eenmaal runnen of je krijgt foutmelding.
 
 pairs %>%
   mutate(
@@ -407,15 +408,14 @@ annot <- annot %>%
   filter(protein %in% colnames(npx))
 ```
 
-```
-
 ```{r}
-#Percentage ontbrekende waarden per eiwit
+#Percentage ontbrekende waarden per eiwit. Vb. als een eiwit in 10 van de 100 samples ontbreekt, is het percentage missing values 10%
 na_npx <- 100 * colMeans(is.na(npx))
 
 summary(na_npx)
 
-#Missings per batch
+#Missings per batch. 
+#Caitlin: Nu wordt niet enkel gekeken hvl waarden ontbreken, maar ook in welke batch ze ontbreken. Stel dat eiwit A in batch 1, 2 en 3 normaal gemeten werd, maar in alle 144 samples van batch 4 ontbreekt. Dan is dat waarschijnlijk geen toevallige missingness bij individuele samples, maar een batch-gerelateerd technisch probleem.
 na_by_batch <- sapply(
   split(as.data.frame(is.na(npx)), meta$batch),
   colSums
@@ -427,7 +427,7 @@ na_by_batch[rowSums(na_by_batch) > 0, ]
 #Beslissing: eiwitten met >`r drempel$max_na_protein`% missing verwijderen. De rest houden we. Een batch-specifiek ontbrekend eiwit vullen we niet in: imputatie (mediaan, kNN, ..., les 2) over een volledige batch zou 144 verzonnen waarden opleveren. Voor PCA en clustering gebruiken we enkel volledig gemeten eiwitten. Statistische modellen (Part 2–3) laten de samples met NA voor dat eiwit gewoon weg (complete-case).
 
 
-#Verdeling van het percentage metingen onder de LOD
+#Verdeling van het percentage metingen onder de LOD (limit of detection). LOD = de laagste hoeveelheid van een eiwit die met de gebruikte analysemethode betrouwbaar kan worden gedetecteerd.
 ggplot(annot, aes(pct_below_lod)) +
   geom_histogram(bins = 40) +
   labs(
@@ -444,7 +444,7 @@ inflammation <- annot %>%
   ) %>%
   distinct(protein, .keep_all = TRUE)
 
-#Percentage missing values rechtstreeks uit de NPX-matrix berekenen
+#Percentage missing values rechtstreeks uit de NPX-matrix berekenen. Je voegt een nieuwe kolom toe, waarbij elk eiwit een eigen % missing values krijgt.
 inflammation <- inflammation %>%
   mutate(
     pct_missing_data = 100 * map_dbl(
@@ -459,14 +459,14 @@ drempel <- list(
   max_belowLOD = 20     # Maximaal 20% metingen onder de LOD
 )
 
-#Kwaliteitsfilters toepassen
+#Kwaliteitsfilters toepassen. Een eiwit blijft enkel behouden als ze voldoet aan de kwaliteitsdrempels van hierboven.
 inflammation_filtered <- inflammation %>%
   filter(
     pct_below_lod <= drempel$max_belowLOD,
     pct_missing_data <= drempel$max_na_protein
   )
 
-#Verwijder eiwitten zonder variatie
+#Verwijder eiwitten zonder variatie. Variatie betekent dat de meetwaarden ve eiwit verschilt tussen samples. Een eiwit zonder variatie kan geen samples van elkaar onderscheiden obv zijn meetwaarden.
 features <- inflammation_filtered$protein
 
 features <- features[
@@ -476,7 +476,7 @@ features <- features[
   )
 ]
 
-#Hoeveel bruikbare features blijven over?
+#Hoeveel bruikbare features blijven over? Telt hvl eiwitten overblijven.
 length(features) #Het antwoord hier is 305 dus voldoende.
 
 cat("Aantal bruikbare Inflammation-features:", length(features))
@@ -485,7 +485,7 @@ if (length(features) < 20) {
   warning("Minder dan 20 features over: de featureselectie moet worden uitgebreid.")
 }
 
-#Visualisatie van missing values en metingen onder LOD
+#Visualisatie van missing values en metingen onder LOD. Dit is een gecombineerde visualisatie van de 2 kwaliteitsmaten. Een rode lijn wordt gebruikt om de gekozen kwaliteitsdrempel van 20% weer te geven.
 inflammation %>%
   select(protein, pct_missing_data, pct_below_lod) %>%
   pivot_longer(
@@ -503,7 +503,7 @@ inflammation %>%
   ) +
   theme_classic()
 
-#Controleren van de missingness in het Inflammation panel
+#Controleren van de missingness in het Inflammation panel. Een statistische samenvatting hiervan weergeven.
 summary(inflammation$pct_missing_data)
 
 #Hoeveel eiwitten hebben minstens één ontbrekende meting?
@@ -512,7 +512,7 @@ sum(inflammation$pct_missing_data > 0)
 #Hoeveel eiwitten hebben meer dan 20% ontbrekende metingen?
 sum(inflammation$pct_missing_data > 20)
 
-#De eiwitten met ontbrekende metingen bekijken
+#De eiwitten met ontbrekende metingen bekijken. De eiwitten met minstens 1 missing value worden gesorteerd van hoogste naar laagste percentage.
 inflammation %>%
   filter(pct_missing_data > 0) %>%
   select(protein, pct_missing_data) %>%
@@ -521,15 +521,16 @@ inflammation %>%
 
 
 ```{r}
-#Algemene verdeling van NPX-waarden
-summary(as.vector(npx))
+#ter herinnering: npx is de genormaliseerde eiwitexpressiewaarde op log2 schaal.
+#Algemene verdeling van NPX-waarden. Dit is om een algemeen beeld te krijgen van de grootte en spreiding van de NPX-waarden.
+summary(as.vector(npx)) 
 
-#Scheefheid per eiwit
+#Scheefheid per eiwit. Skewness van ongeveer 0 is een positieve verdeling. Positieve skewness is rechts-scheef met lange staart naar rechts: enkele hoge waarden trekken de verdeling naar rechts. Negatieve skewness is links-scheef.
 skew <- apply(npx[, features, drop = FALSE], 2, skewness)
 
-summary(skew)
+summary(skew) #Samenvatting van de scheefheid over alle geselecteerde eiwitten.
 
-#Verdelingen van enkele geselecteerde inflammatoire eiwitten
+#Verdelingen van enkele geselecteerde inflammatoire eiwitten (hier 9)
 as_tibble(npx[, head(features, 9), drop = FALSE]) %>%
   pivot_longer(everything()) %>%
   ggplot(aes(value)) +
@@ -537,7 +538,7 @@ as_tibble(npx[, head(features, 9), drop = FALSE]) %>%
   facet_wrap(~ name, scales = "free") +
   labs(x = "NPX (log2)", y = "Density")
 
-#NPX is al genormaliseerd en log2-getransformeerd. We voeren dus geen extra logtransformatie uit. Negatieve NPX-waarden zijn normaal op deze schaal. Voor lineaire regressie moeten we vooral de verdeling en de modelresiduen controleren. De eiwitwaarden hoeven niet allemaal afzonderlijk perfect normaal verdeeld te zijn.
+#NPX is al genormaliseerd en log2-getransformeerd. We voeren dus geen extra logtransformatie uit. Negatieve NPX-waarden zijn normaal op deze schaal. Voor lineaire regressie moeten we vooral de verdeling en de modelresiduen controleren. De eiwitwaarden hoeven niet allemaal afzonderlijk perfect normaal verdeeld te zijn. De normaliteitsaanname bij lineaire regressie gaat vooral over die residuen, niet over de oorspronkelijke NPX-waarden. Een residu is het verschil tussen wat je werkelijk meet en wat je model voorspelt.
 ```
 
 
