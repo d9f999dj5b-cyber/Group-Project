@@ -250,43 +250,40 @@ str(metadata)
 
 ```{r}
 #Ik schrijf vanaf hier even vanalles opnieuw zodat het misschien handiger is om te hergebruiken later voor het indienen
-#Dit is een voorbereidingsstap waar we packages gaan installeren die we wellicht zullen moeten gebruiken later in onze code.
-install.packages(c("tidyverse", "naniar", "skimr", "moments"))
+#Dit is een voorbereidingsstap waar we packages gaan installeren die we wellicht zullen moeten gebruiken later in onze code. Als de installatie al gedaan is, moet dit niet opnieuw gedaan worden. 
+#install.packages(c("tidyverse", "naniar", "skimr", "moments"))
 
-#Packages inladen
-library(tidyverse)
-library(naniar)
-library(skimr)
+#Packages inladen. Dit moet elke R-sessie opnieuw gedaan worden.
+library(tidyverse) 
+library(naniar) #NA's onderzoeken en visualiseren
+library(skimr) 
 library(moments)
 
-#Hier kiezen we voor een algemeen thema in de plots die we zullen maken, we kunnen dit later per plot steeds aanpassen dus is gewoon een algemeenheid voor nu.
+#Hier kiezen we voor een algemeen thema in de plots die we zullen maken, we kunnen dit later per plot steeds aanpassen dus is gewoon een algemeenheid voor nu. Als je een plot wilt maken, wordt theme_classic() standaard toegepast en moet je dit niet steeds opnieuw typen.
 theme_set(theme_classic())
 
-#Dit is voor de reproduceerbaarhied, er zal bij elke run dezelfde uitkomst komen. Dit is handig omdat we met meerdere mensen aan deze code werken en zo hebben we allen dezelfde resultaten.
+#Dit is voor de reproduceerbaarhied, er zal bij elke run dezelfde uitkomst komen. Dit is handig omdat we met meerdere mensen aan deze code werken en zo hebben we allen dezelfde resultaten. Voor vb. random sampling van samples gaat R dit bij elke uitvoering telkens anders doen. We zorgen ervoor dat steeds hetzelfde resultaat wordt verkregen.
 set.seed(2026)
 
-#Helper function: robust z-score. Robuuste z-score: hoeveel "robuuste standaardafwijkingen" ligt een waarde van de mediaan? Gewone z-score = (x - gemiddelde) / SD. Maar een gemiddelde en SD worden zelf sterk beïnvloed door outliers. Mediaan en MAD (median absolute deviation) niet. Daarom gebruiken we die om outliers op te sporen (les 2). na.rm = TRUE -> negeer ontbrekende waarden (NA).
+#Helper function: robust z-score. Robuuste z-score: hoeveel "robuuste standaardafwijkingen" ligt een waarde van de mediaan? Gewone z-score = (x - gemiddelde) / SD. Maar een gemiddelde en SD worden zelf sterk beïnvloed door outliers. Mediaan en MAD (median absolute deviation) niet. Daarom gebruiken we die om outliers op te sporen (les 2). na.rm = TRUE -> negeer ontbrekende waarden (NA). Deze code maakt gewoon de functie aan en voert de berekening nog niet uit!
 robust_z <- function(x) {
   s <- mad(x, na.rm = TRUE)
-    if (is.na(s) || s == 0) { return(rep(NA_real_, length(x))) }
-    (x - median(x, na.rm = TRUE)) / s
+    if (is.na(s) || s == 0) { return(rep(NA_real_, length(x))) } #functie beëindigen als MAD 0 is of ontbreekt want je kan niet delen door 0
+    (x - median(x, na.rm = TRUE)) / s #eigenlijke berekening robuuste z-score
 }
 ```
 
 
 ```{r}
-#ik heb data/ toegevoegd voor de reads zodat ze nu in de nieuwe file kunnen worden ingelezen anders kon het niet bij mij
-#ik heb ook de heads anders geschreven met de nieuwe naam want anders lukt het niet 
-library(tidyverse)
 annot <- read_csv("data/protein_annotation.csv")
-head(annot)
+head(annot) #eerste 6 rijen bekijken. Dit ter controle of het bestand correct ingelezen wordt en hoe de data eruitziet.
 npx <- read_csv("data/proteins_npx_raw.csv")
 head(npx)
 meta <- read_csv("data/sample_metadata.csv")
 head(meta)
 #Wat we hier hebben gedaan is de data inlezen en hem een andere benaming geven zodat het korter is, met head bekijken/inspecteren we de eerste rijen van de dataset. Dit is gewoon wat voorbereiding.
 
-#We kunnen ook de dimensies inspecteren
+#We kunnen ook de dimensies inspecteren: geeft het aantal rijen en kolommen weer
 dim(annot)
 dim(npx)
 dim(meta)
@@ -296,7 +293,7 @@ str(annot)
 str(npx)
 str(meta)
 
-#Algemeen overzicht per dataset
+#Algemeen overzicht per dataset. Geeft een uitgebreider statistisch overzicht.
 skim(annot)
 skim(npx)
 skim(meta)
@@ -304,13 +301,13 @@ skim(meta)
 
 
 ```{r}
-#Kortere en duidelijkere kolomnamen aanmaken
+#Kortere en duidelijkere kolomnamen aanmaken in 'meta'. De oorspronkelijke kolom blijft ook bestaan.
 meta <- meta %>%
   mutate(
     sample    = sample_kit_id,
     donor     = subject.subjectGuid,
     cohort    = cohort.cohortGuid,
-    sex       = factor(subject.biologicalSex),
+    sex       = factor(subject.biologicalSex), #factor voor categorische variabelen
     age       = sample.subjectAgeAtDraw,
     age_group = factor(subject.ageGroup,
                        levels = c("Young Adult", "Older Adult")),
@@ -329,9 +326,9 @@ meta %>%
   select(sample, donor, sex, age, age_group, cmv, batch, plate) %>%
   glimpse()
 
-#Aantal donoren en batches controleren
-n_distinct(meta$donor)
-n_distinct(meta$batch)
+#Aantal donoren en batches controleren. n_distinct() telt hvl unieke waarden er in een kolom voorkomen.
+n_distinct(meta$donor) #hvl verschillende individuen zijn er. Meerdere samples kunnen immers van dezelfde donor afkomstig zijn. Het antwoord is 96.
+n_distinct(meta$batch) #Er zijn er 6.
 ```
 
 
