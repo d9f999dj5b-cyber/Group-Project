@@ -933,8 +933,9 @@ data_donor %>%
 ```
 
 ```{r}
-#PCA uitvoeren op de geselecteerde 20 eiwitten
-#in relatie met CMV-status:
+#PCA uitvoeren op de geselecteerde 20 eiwitten. In relatie met CMV-status, leeftijd, geslacht en BMI.
+
+
 # Datatypes controleren
 str(data_donor)
 
@@ -942,20 +943,21 @@ str(data_donor)
 protein_data <- data_donor %>%
   select(all_of(selected_proteins))
 
+# Afmetingen en ontbrekende waarden controleren
+dim(protein_data)
+sum(is.na(protein_data))
+
+# Alleen donors behouden waarvoor alle 20 eiwitten beschikbaar zijn
+data_pca <- data_donor %>%
+  filter(if_all(all_of(selected_proteins), ~ !is.na(.)))
+
 # Controleren of alle eiwitten numeriek zijn
 all(sapply(protein_data, is.numeric))
 
 class(protein_data)
 is.data.frame(protein_data)
 
-# Afmetingen en ontbrekende waarden controleren
-dim(protein_data)
-sum(is.na(protein_data))
-
-# Alleen samples behouden waarvoor alle 20 eiwitten beschikbaar zijn
-data_pca <- data_donor %>%
-  filter(if_all(all_of(selected_proteins), ~ !is.na(.)))
-
+# De 20 eiwitten selecteren voor PCA
 protein_data <- data_pca %>%
   select(all_of(selected_proteins)) %>%
   as.data.frame()
@@ -965,18 +967,7 @@ dim(protein_data)
 # PCA uitvoeren
 pca <- prcomp(protein_data, scale. = TRUE)
 
-```
-
-```{r}
-#PCA voorbereiden obv 1 observatie per donor
-data_pca <- data_final %>%
-  filter(if_all(all_of(selected_proteins), ~ !is.na(.)))
-
-protein_data <- data_pca %>%
-  select(all_of(selected_proteins))
-
-pca <- prcomp(protein_data, scale. = TRUE)
-
+#PCA in relatie met CMV-status
 pca_plot <- data.frame(
   PC1 = pca$x[, 1],
   PC2 = pca$x[, 2],
@@ -992,8 +983,8 @@ ggplot(pca_plot, aes(x = PC1, y = PC2, color = CMV_status)) +
     y = "PC2",
     color = "CMV status"
   )
-#Er lijkt geen verband te zijn tussen eiwitexpressie van de 20 inflammatoire eiwitten en CMV-status.
 
+# PCA in relatie met leeftijdsgroep
 pca_age <- data.frame(
   PC1 = pca$x[, 1],
   PC2 = pca$x[, 2],
@@ -1009,8 +1000,8 @@ ggplot(pca_age, aes(x = PC1, y = PC2, color = Age_group)) +
     y = "PC2",
     color = "Age group"
   )
-#Er lijkt een verschil te bestaan in eiwitexpressie van inflammatoire eiwitten tussen ouderen en jongere volwassenen
 
+# PCA in relatie met biologisch geslacht
 pca_sex <- data.frame(
   PC1 = pca$x[, 1],
   PC2 = pca$x[, 2],
@@ -1027,6 +1018,8 @@ ggplot(pca_sex, aes(x = PC1, y = PC2, color = Sex)) +
     color = "Biological sex"
   )
 
+
+# PCA in relatie met BMI
 pca_bmi <- data.frame(
   PC1 = pca$x[, 1],
   PC2 = pca$x[, 2],
@@ -1047,20 +1040,36 @@ ggplot(pca_bmi, aes(x = PC1, y = PC2, color = BMI)) +
     y = "PC2",
     color = "BMI"
   )
-#Ook geen verband zichtbaar tussen eiwitexpressie en BMI
 
-```
-```{r}
-write.csv(data_final, "data_final.csv", row.names = FALSE)
+#momenteel zien we geen verbanden.
 ```
 
 ```{r}
-#correlatie tussen de eiwitten nagaan (verder aanvullen!)
+#data_donor opslaan in een csv-bestand
+write.csv(data_donor, "data_donor.csv", row.names = FALSE)
+```
+
+```{r}
+#correlatie tussen de 20 eiwitten nagaan
+# 1. Alleen donors behouden met alle 20 eiwitten beschikbaar
+data_corr <- data_donor %>%
+  filter(if_all(all_of(selected_proteins), ~ !is.na(.)))
+
+# 2. De 20 eiwitkolommen selecteren
+protein_corr <- data_corr %>%
+  select(all_of(selected_proteins))
+
+# 3. Correlatiematrix berekenen
 cor_matrix <- cor(
-  protein_data,
-  use = "complete.obs",
-  method = "spearman"
+  protein_corr,
+  method = "spearman",
+  use = "complete.obs"
 )
+
+dim(protein_corr) #We hebben 84 donors en 20 eiwitten. Er zijn dus geen ontbrekende waarden meer in deze dataset.
+
+#Correlatiematrix visualiseren met corrplot
+
 library(corrplot)
 
 corrplot(
@@ -1069,12 +1078,27 @@ corrplot(
   type = "upper",
   tl.cex = 0.6
 )
-install.packages("pheatmap")
+
+
+#Een pheatmap opstellen
 library(pheatmap)
 
 pheatmap(cor_matrix)
 
+# Alle correlaties boven de diagonaal verzamelen
+cor_pairs <- which(upper.tri(cor_matrix), arr.ind = TRUE)
 
+# Tabel maken met de namen van beide eiwitten
+cor_results <- data.frame(
+  Protein_1 = rownames(cor_matrix)[cor_pairs[, 1]],
+  Protein_2 = colnames(cor_matrix)[cor_pairs[, 2]],
+  Correlation = cor_matrix[cor_pairs]
+)
+
+# De 10 sterkste positieve correlaties bekijken
+cor_results %>%
+  arrange(desc(Correlation)) %>%
+  head(10)
 ```
 ```{r}
 fit <- lm(
@@ -1087,6 +1111,214 @@ fit <- lm(
 summary(fit)
 ```
 
+```{r}
+#Part 3.2 - Multivariabele hypothesis test
+#Doel: onderzoeken of BMI samenhangt met de expressie van de 20 eiwitten, en of die samenhang verschilt volgens CMV-status, na correctie voor leeftijd en geslacht.
+
+# Regressiemodel uitvoeren voor elk van de 20 eiwitten
+fits <- lapply(selected_proteins, function(protein) {
+
+  formula <- as.formula(paste0(
+    "`", protein, "` ~ am.bmi * cmv_status +
+    subject.ageGroup + subject.biologicalSex"
+  ))
+
+  lm(formula, data = data_donor)
+})
+
+# Namen koppelen aan de modellen
+names(fits) <- selected_proteins
+
+
+# Namen koppelen aan de modellen
+names(fits) <- selected_proteins
+
+
+# Resultaten uit de modellen halen
+results <- lapply(selected_proteins, function(protein) {
+
+  fit <- fits[[protein]]
+
+  coefficients <- broom::tidy(fit, conf.int = TRUE)
+
+  # BMI-effect ophalen
+  bmi_row <- coefficients %>%
+    filter(term == "am.bmi")
+
+  # Interactie-effect ophalen
+  interaction_row <- coefficients %>%
+    filter(grepl(
+      "am.bmi.*cmv_status|cmv_status.*am.bmi",
+      term
+    ))
+
+  data.frame(
+    Protein = protein,
+
+    N = nobs(fit),
+
+    Beta_BMI = bmi_row$estimate,
+    CI_BMI_low = bmi_row$conf.low,
+    CI_BMI_high = bmi_row$conf.high,
+    P_BMI = bmi_row$p.value,
+
+    Beta_Interaction = interaction_row$estimate,
+    CI_Interaction_low = interaction_row$conf.low,
+    CI_Interaction_high = interaction_row$conf.high,
+    P_Interaction = interaction_row$p.value
+  )
+})
+
+# Alle resultaten samenvoegen
+results <- do.call(rbind, results)
+
+# Resultaten bekijken
+results
+
+```
+```{r}
+#Een figuur maken met ADA als voorbeeld. Dit is 1 illustratie van de analyse, niet het enige eiwit dat je onderzoekt.
+# ADA-model selecteren
+fit_ADA <- fits[["ADA"]]
+
+# Voorspellingen maken voor verschillende BMI-waarden
+prediction_data <- expand.grid(
+  am.bmi = seq(
+    min(data_donor$am.bmi, na.rm = TRUE),
+    max(data_donor$am.bmi, na.rm = TRUE),
+    length.out = 100
+  ),
+  cmv_status = levels(factor(data_donor$cmv_status)),
+  subject.ageGroup = levels(factor(data_donor$subject.ageGroup))[1],
+  subject.biologicalSex = levels(factor(data_donor$subject.biologicalSex))[1]
+)
+
+# Voorspelde waarden en betrouwbaarheidsintervallen
+predictions <- cbind(
+  prediction_data,
+  predict(
+    fit_ADA,
+    newdata = prediction_data,
+    interval = "confidence"
+  )
+)
+
+# Figuur maken
+ggplot(
+  predictions,
+  aes(
+    x = am.bmi,
+    y = fit,
+    colour = cmv_status,
+    fill = cmv_status
+  )
+) +
+  geom_line(linewidth = 1) +
+  geom_ribbon(
+    aes(ymin = lwr, ymax = upr),
+    alpha = 0.15,
+    colour = NA
+  ) +
+  theme_classic() +
+  labs(
+    title = "Adjusted association between BMI and ADA",
+    x = "BMI",
+    y = "Predicted ADA NPX",
+    colour = "CMV status",
+    fill = "CMV status"
+  )
+
+#Deze figuur toont de voorspelde ADA-expressie na correctie voor leeftijdsgroep en geslacht. De betrouwbaarheidsbanden tonen de onzekerheid rond de voorspellingen.
+```
+```{r}
+#STAP 3: FDR-correctie
+# FDR-correctie voor BMI-effecten
+results$FDR_BMI <- p.adjust(
+  results$P_BMI,
+  method = "BH"
+)
+
+# FDR-correctie voor interactie-effecten
+results$FDR_Interaction <- p.adjust(
+  results$P_Interaction,
+  method = "BH"
+)
+
+# Resultaten bekijken
+results
+
+#STAP 4: Significante eiwitten ophalen. 
+# Significante BMI-effecten
+results %>%
+  filter(FDR_BMI < 0.05)
+
+# Significante interactie-effecten
+results %>%
+  filter(FDR_Interaction < 0.05)
+
+# Aantal significante BMI-effecten
+sum(results$FDR_BMI < 0.05, na.rm = TRUE)
+
+# Aantal significante interactie-effecten
+sum(results$FDR_Interaction < 0.05, na.rm = TRUE)
+
+#STAP 5: Top hits bekijken
+
+# Eiwitten met sterkste evidentie voor een BMI-effect
+results %>%
+  arrange(FDR_BMI)
+
+# Eiwitten met sterkste evidentie voor een interactie-effect
+results %>%
+  arrange(FDR_Interaction)
+
+```
+
+```{r}
+#STAP 6: Volcano plots
+# Volcano plot voor BMI-effecten
+ggplot(
+  results,
+  aes(
+    x = Beta_BMI,
+    y = -log10(FDR_BMI)
+  )
+) +
+  geom_point(size = 2) +
+  geom_hline(
+    yintercept = -log10(0.05),
+    colour = "red",
+    linetype = "dashed"
+  ) +
+  theme_classic() +
+  labs(
+    title = "Volcano plot of BMI associations",
+    x = "BMI effect size (beta)",
+    y = "-log10(FDR)"
+  )
+
+
+# Volcano plot voor interactie-effecten
+ggplot(
+  results,
+  aes(
+    x = Beta_Interaction,
+    y = -log10(FDR_Interaction)
+  )
+) +
+  geom_point(size = 2) +
+  geom_hline(
+    yintercept = -log10(0.05),
+    colour = "red",
+    linetype = "dashed"
+  ) +
+  theme_classic() +
+  labs(
+    title = "Volcano plot of BMI x CMV interactions",
+    x = "Interaction effect size (beta)",
+    y = "-log10(FDR)"
+  )
+```
 
 
 
