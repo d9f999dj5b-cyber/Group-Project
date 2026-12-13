@@ -590,13 +590,14 @@ table(meta$batch, meta$cmv)
 
 ```{r}
 #In deze blok code bekijken we of er samples zijn met afwijkende verdelingen van hun eiwitmetingen
-#Mediaan en spreiding (IQR) van de eiwitmetingen per sample
+#Mediaan en spreiding (IQR) van de eiwitmetingen per sample 
+#Opmerking! lijn 595 tot 609 diende aangepast te worden omdat median_npx als een character werd gezien en ik daardoor lijn 613 niet kon runnen, omdat mediaan niet uitgevoerd kan worden op een character variabele. Dit leidt ook in een gewijzigde scatterplot!
 qc <- tibble(
-  sample = rownames(npx),
-  median_npx = apply(npx, 1, median, na.rm = TRUE), #1 = berekening per rij
-  iqr_npx = apply(npx, 1, IQR, na.rm = TRUE)
+  sample = npx$sample_kit_id,
+  median_npx = apply(npx %>% select(-sample_kit_id), 1, median, na.rm = TRUE),
+  iqr_npx = apply(npx %>% select(-sample_kit_id), 1, IQR, na.rm = TRUE)
 ) %>%
-  bind_cols(meta %>% select(donor, batch, visit)) #van welke persoon komt het staal, welke meetbatch, op welke bezoekmoment werd het staal afgenomen
+  bind_cols(meta %>% select(donor, batch, visit))
 
 #Visualisatie: scatterplot. Elk punt is 1 
 ggplot(qc, aes(median_npx, iqr_npx, colour = batch)) +
@@ -606,7 +607,7 @@ ggplot(qc, aes(median_npx, iqr_npx, colour = batch)) +
     y = "IQR of NPX values"
   )
 
-#Voorlopige conclusie: de meeste samples hebben een vergelijkbare spreiding, maar er zijn enkele samples met een hogere spreiding. Als we kijken naar de roze batch (Q-04064): de mediane NPX-waarden van die samples liggen dicht bij elkaar, maar de IQR-waarden verschillen duidelijk tussen die samples. 
+#Voorlopige conclusie: De meeste samples vertonen een vergelijkbare spreiding in hun NPX-waarden, hoewel er enkele samples zijn met een hogere IQR. De roze batch (Q-04064) valt op doordat de samples over het algemeen lagere mediane NPX-waarden en relatief lage IQR-waarden hebben in vergelijking met de andere batches. Binnen deze batch is er wel nog enige variatie in IQR.
 #Ik heb stukje code toegevoegd om de batchen onderling te vergelijken. Vooral ook om de roze batch  verder te onderzoeken.
 
 qc %>%
@@ -617,7 +618,7 @@ qc %>%
     median_van_iqr = median(iqr_npx)
   )
 
-#Q-04064 lijkt opnieuw af te wijken van de andere batches: lagere NPX-mediaan en lagere IQR. SD lijkt niet opvallend te verschillen.Dit versterkt het vermoeden dat er batch-gerelateerde verschillen aanwezig zijn. Let op: dit bewijst nog niet dat het uitsluitend om een technisch batch-effect gaat. Biologische verschillen tussen de groepen kunnen ook een rol spelen. (Caitlin)
+#Q-04064 wijkt opnieuw af van de andere batches. Deze batch heeft duidelijk lagere mediane NPX-waarden en een lagere mediane IQR. De SD van de mediane NPX-waarden verschilt daarentegen niet opvallend van die van de andere batches. Dit versterkt het vermoeden dat er batch-gerelateerde verschillen aanwezig zijn. Dit bewijst echter nog niet dat het uitsluitend om een technisch batch-effect gaat, aangezien ook biologische verschillen tussen de groepen een rol kunnen spelen. (Caitlin)
 ```
 
 
@@ -1101,20 +1102,30 @@ cor_results %>%
   head(10)
 ```
 ```{r}
+#Lineair regressiemodel: protein ~ BMI*CMV + Age + Sex
+#We willen weten: (1) Is er een verband tussen BMI en de hoeveelheid van een inflammatoir eiwit?, (2) Verschilt dat verband tussen CMV-negatieve en CMV-positieve personen?, (3) Blijven die verbanden bestaan wanneer we rekening houden met leeftijd en biologisch geslacht?
+
+#We starten met het eerste inflammatoire eiwit ADA 
 fit <- lm(
   ADA ~ am.bmi * cmv_status +
     subject.ageGroup +
-    subject.biologicalSex,
-  data = data_final
+    subject.biologicalSex +
+    visit,
+  data = data_donor
 )
 
 summary(fit)
+
+#Conclusie: De belangrijkste conclusie is dat we bij ADA geen statistisch significante interactie tussen BMI en CMV-status vinden (p = 0,3589). BMI, CMV-status, de interactie tussen BMI en CMV, leeftijd, geslacht en visit verklaren samen ongeveer 5,7% van de verschillen in ADA-waarden tussen de 84 donoren. De adjusted R² is negatief (-0,017), wat aangeeft dat het model na correctie voor het aantal verklarende variabelen weinig verklarende waarde heeft.
+#Even ter herinnering, we gebruiken data_donor ipv data_final omdat data_final meerdere meetmomenten per donor hadden en lm ervan uitgaat dat de observaties onafhankelijk zijn. Dus nu hebben we 1 meetmoment per donor. 
 ```
 
 ```{r}
 #Part 3.2 - Multivariabele hypothesis test
 #Doel: onderzoeken of BMI samenhangt met de expressie van de 20 eiwitten, en of die samenhang verschilt volgens CMV-status, na correctie voor leeftijd en geslacht.
 
+
+#Nu voeren we hetzelfde regressiemodel uit niet op 1 eiwit, maar voor elk van onze 20 eiwitten. Ipv dit 20x afzonderlijk te schrijven, werken we met lapply(). Het resultaat is een lijst met 20 afzonderlijke regressiemodellen.
 # Regressiemodel uitvoeren voor elk van de 20 eiwitten
 fits <- lapply(selected_proteins, function(protein) {
 
