@@ -1131,17 +1131,13 @@ fits <- lapply(selected_proteins, function(protein) {
 
   formula <- as.formula(paste0(
     "`", protein, "` ~ am.bmi * cmv_status +
-    subject.ageGroup + subject.biologicalSex"
+    subject.ageGroup + subject.biologicalSex + visit"
   ))
 
   lm(formula, data = data_donor)
 })
 
-# Namen koppelen aan de modellen
-names(fits) <- selected_proteins
-
-
-# Namen koppelen aan de modellen
+# Namen koppelen aan de modellen. 
 names(fits) <- selected_proteins
 
 
@@ -1165,7 +1161,6 @@ results <- lapply(selected_proteins, function(protein) {
 
   data.frame(
     Protein = protein,
-
     N = nobs(fit),
 
     Beta_BMI = bmi_row$estimate,
@@ -1180,19 +1175,22 @@ results <- lapply(selected_proteins, function(protein) {
   )
 })
 
-# Alle resultaten samenvoegen
+# Alle afzonderlijke resultaten samenvoegen in één tabel
 results <- do.call(rbind, results)
 
 # Resultaten bekijken
 results
 
+#Conclusie. P_BMI onderzoekt of BMI samenhangt met de eiwitconcentratie bij de referentiegroep (CMV-negatief). P_Interaction onderzoekt of deze BMI-associatie verschilt tussen CMV-negatieve en CMV-positieve personen. Dit laatste is het belangrijkste voor onze hypothese over een mogelijke invloed van CMV-status.
+
+#BMI-associatie: Bij een significantieniveau van p < 0,05 vertonen vijf eiwitten een nominale significante BMI-associatie: AGER, AGRN, ANGPTL2, ANGPTL4 en CCL17. Bij AGER is er een negatieve associatie: een hogere BMI hangt samen met een lagere NPX-waarde. Bij de overige vier eiwitten is de associatie positief.
+
+#Interactie met CMV-status: Geen enkel eiwit vertoont een statistisch significante interactie tussen BMI en CMV-status (p < 0,05). Bovendien bevatten alle betrouwbaarheidsintervallen van de interactietermen nul. We vinden dus geen statistisch significant bewijs dat de associatie tussen BMI en de eiwitconcentraties verschilt tussen CMV-negatieve en CMV-positieve personen. Deze resultaten zijn voorlopig en moeten nog worden geëvalueerd na correctie voor multiple testing.
 ```
 ```{r}
-#Een figuur maken met ADA als voorbeeld. Dit is 1 illustratie van de analyse, niet het enige eiwit dat je onderzoekt.
-# ADA-model selecteren
-fit_ADA <- fits[["ADA"]]
+#Doel: we hebben nu 20 lineaire modellen gemaakt. Voor elk eiwit willen we nu een grafiek maken die toont hoe de voorspelde eiwitconcentratie verandert bij toenemende BMI, afzonderlijk voor CMV-negatieve en CMV-positieve personen.
 
-# Voorspellingen maken voor verschillende BMI-waarden
+# Voorspellingen maken voor alle 20 eiwitten. Resultaat: een dataset met 100 BMI-waarden voor elke CMV-groep, met dezelfde leeftijdsgroep, hetzelfde geslacht en dezelfde visit.
 prediction_data <- expand.grid(
   am.bmi = seq(
     min(data_donor$am.bmi, na.rm = TRUE),
@@ -1201,22 +1199,34 @@ prediction_data <- expand.grid(
   ),
   cmv_status = levels(factor(data_donor$cmv_status)),
   subject.ageGroup = levels(factor(data_donor$subject.ageGroup))[1],
-  subject.biologicalSex = levels(factor(data_donor$subject.biologicalSex))[1]
+  subject.biologicalSex = levels(factor(data_donor$subject.biologicalSex))[1],
+  visit = levels(factor(data_donor$visit))[1]
 )
 
-# Voorspelde waarden en betrouwbaarheidsintervallen
-predictions <- cbind(
-  prediction_data,
-  predict(
-    fit_ADA,
+# Per eiwit voorspellingen berekenen. We krijgen dus voor elk eiwit voorspelde NPX-waarden en betrouwbaarheidsintervallen voor beide CMV-groepen.
+predictions_all <- lapply(names(fits), function(protein) {
+
+  fit <- fits[[protein]]
+
+  pred <- predict(
+    fit,
     newdata = prediction_data,
     interval = "confidence"
   )
-)
 
-# Figuur maken
+  cbind(
+    prediction_data,
+    pred,
+    Protein = protein
+  )
+})
+
+# Alle voorspellingen samenvoegen. Zo kunnen we alle 20 eiwitten gemakkelijk in één figuur weergeven.
+predictions_all <- bind_rows(predictions_all)
+
+# Overzichtsfiguur voor alle 20 eiwitten
 ggplot(
-  predictions,
+  predictions_all,
   aes(
     x = am.bmi,
     y = fit,
@@ -1224,23 +1234,30 @@ ggplot(
     fill = cmv_status
   )
 ) +
-  geom_line(linewidth = 1) +
-  geom_ribbon(
+  #betrouwbaarheidsbanden rond voorspelde waarden tekenen
+  geom_ribbon( 
     aes(ymin = lwr, ymax = upr),
     alpha = 0.15,
     colour = NA
   ) +
+  #regressielijnen tekenen
+  geom_line(linewidth = 0.8) +
+  #free_y betekent dat elk eiwit een eigen y-as krijgt, zodat verschillen in NPX-bereik geen probleem vormen.
+  facet_wrap(~ Protein, scales = "free_y") +
   theme_classic() +
   labs(
-    title = "Adjusted association between BMI and ADA",
+    title = "Adjusted association between BMI and protein levels",
     x = "BMI",
-    y = "Predicted ADA NPX",
+    y = "Predicted protein NPX",
     colour = "CMV status",
     fill = "CMV status"
   )
 
-#Deze figuur toont de voorspelde ADA-expressie na correctie voor leeftijdsgroep en geslacht. De betrouwbaarheidsbanden tonen de onzekerheid rond de voorspellingen.
+#Conclusie: 
+#BMI en eiwitconcentraties: De figuur toont verschillende mogelijke associaties tussen BMI en de eiwitconcentraties. Dit komt overeen met onze regressieanalyse, waarin vijf eiwitten een nominale significante BMI-associatie vertoonden bij de CMV-negatieve referentiegroep.
+# BMI en CMV-interactie: Bij sommige eiwitten lijken de regressielijnen visueel verschillende richtingen of hellingen te hebben. Toch vonden we in onze statistische analyse voor geen enkel eiwit een significante interactie tussen BMI en CMV-status. De visuele verschillen zijn dus onvoldoende bewijs dat CMV-status de BMI-associatie beïnvloedt.
 ```
+
 ```{r}
 #STAP 3: FDR-correctie
 # FDR-correctie voor BMI-effecten
@@ -1257,7 +1274,9 @@ results$FDR_Interaction <- p.adjust(
 
 # Resultaten bekijken
 results
+```
 
+```{r}
 #STAP 4: Significante eiwitten ophalen. 
 # Significante BMI-effecten
 results %>%
@@ -1272,7 +1291,9 @@ sum(results$FDR_BMI < 0.05, na.rm = TRUE)
 
 # Aantal significante interactie-effecten
 sum(results$FDR_Interaction < 0.05, na.rm = TRUE)
+```
 
+```{r}
 #STAP 5: Top hits bekijken
 
 # Eiwitten met sterkste evidentie voor een BMI-effect
