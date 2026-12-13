@@ -1273,7 +1273,13 @@ results$FDR_Interaction <- p.adjust(
 )
 
 # Resultaten bekijken
-results
+result
+
+#Conclusie
+#Voorlopig kunnen we het volgende noteren:
+#- Geen van de 20 BMI-effecten blijft statistisch significant na FDR-correctie.
+#- Geen van de 20 interactie-effecten blijft statistisch significant na FDR-correctie.
+#- De BMI-associaties van AGER, AGRN, ANGPTL2 en ANGPTL4 vertonen wel de sterkste aanwijzingen, maar halen de grens van 0,05 net niet.
 ```
 
 ```{r}
@@ -1291,6 +1297,8 @@ sum(results$FDR_BMI < 0.05, na.rm = TRUE)
 
 # Aantal significante interactie-effecten
 sum(results$FDR_Interaction < 0.05, na.rm = TRUE)
+
+#Conclusie: We krijgen geen output, wat logisch is na wat we gezien hebben in stap 3. After FDR correction, none of the 20 proteins showed a statistically significant BMI association or BMI-by-CMV interaction.
 ```
 
 ```{r}
@@ -1303,6 +1311,8 @@ results %>%
 # Eiwitten met sterkste evidentie voor een interactie-effect
 results %>%
   arrange(FDR_Interaction)
+
+#Conclusie: AGER, AGRN, ANGPTL2 en ANGPTL4 vertonen de sterkste statistische aanwijzingen voor een BMI-associatie. Maar geen enkel eiwit haalt de grens van 0,05 na FDR-correctie. Geen enkel eiwit vertoont sterke statistische aanwijzingen dat de BMI-associatie verschilt tussen CMV-negatieve en CMV-positieve personen.
 
 ```
 
@@ -1329,6 +1339,7 @@ ggplot(
     y = "-log10(FDR)"
   )
 
+#Conclusie: Enkele eiwitten hebben een relatief hogere -log10(FDR), maar geen enkel punt ligt boven de rode lijn. Er is dus geen eiwit met een statistisch significante BMI-associatie na FDR-correctie.
 
 # Volcano plot voor interactie-effecten
 ggplot(
@@ -1350,43 +1361,48 @@ ggplot(
     x = "Interaction effect size (beta)",
     y = "-log10(FDR)"
   )
+
+#Conclusie: Alle punten liggen ver onder de rode lijn. Er is dus geen statistisch significante interactie tussen BMI en CMV-status voor de 20 eiwitten.
 ```
 ```{r}
-#controleren hvl donoren per model gebruikt worden
+#controleren hvl donoren per model gebruikt worden. We verwachten voor elk eiwit n = 84, aangezien data_donor 84 unieke donoren bevat.
 results %>%
   select(Protein, N)
 
-#modelassumpties controleren
-#Voor ADA
-fit_ADA <- fits[["ADA"]]
+# Modelassumpties controleren voor alle 20 eiwitten
 
-par(mfrow = c(2, 2))
-plot(fit_ADA)
-par(mfrow = c(1, 1))
+# Vier diagnostische grafieken per eiwit
+for (protein in names(fits)) {
 
-#controleren of het baselinebezoek invloed heeft
-fit_ADA_visit <- lm(
-  ADA ~ am.bmi * cmv_status +
-    subject.ageGroup +
-    subject.biologicalSex +
-    visit,
-  data = data_donor
+  fit <- fits[[protein]]
+
+  # Vier grafieken in 2 rijen en 2 kolommen
+  par(
+    mfrow = c(2, 2),
+    oma = c(0, 0, 3, 0)
+  )
+
+  # Diagnostische grafieken maken
+  plot(fit, which = c(1, 2, 3, 5))
+
+  # Titel boven de vier grafieken
+  mtext(
+    paste("Model diagnostics:", protein),
+    side = 3,
+    outer = TRUE,
+    line = 1,
+    cex = 1.2,
+    font = 2
+  )
+}
+
+# Grafische instellingen herstellen
+par(
+  mfrow = c(1, 1),
+  oma = c(0, 0, 0, 0)
 )
 
-summary(fit_ADA_visit)
-```
-```{r}
-results %>%
-  select(
-    Protein,
-    Beta_BMI,
-    P_BMI,
-    FDR_BMI,
-    Beta_Interaction,
-    P_Interaction,
-    FDR_Interaction
-  ) %>%
-  arrange(FDR_BMI)
+#Conclusie: Diagnostic plots were inspected for the 20 linear models. Some deviations from the model assumptions were observed, but no observations were removed.
 ```
 
 
