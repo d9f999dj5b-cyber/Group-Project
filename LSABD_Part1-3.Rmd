@@ -1,0 +1,590 @@
+---
+title: "Part 1–3 – Olink-age: BMI, CMV serostatus and inflammatory plasma proteins"
+subtitle: "LSABD group project – Group 13 – annotated R code"
+date: "`r format(Sys.Date(), '%d/%m/%Y')`"
+output:
+  html_document:
+    toc: true
+    toc_depth: 2
+    toc_float: true
+---
+
+```{css, echo = FALSE}
+.note { border-left: 6px solid #1565c0; background: #e3f2fd; padding: 10px 14px; margin: 10px 0; }
+```
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(message = FALSE, warning = FALSE, fig.align = "center")
+```
+
+# About this document
+
+**Research question.** Is body mass index (BMI) associated with circulating inflammatory protein levels, and does this association differ by cytomegalovirus (CMV) serostatus, after adjustment for age group, sex and visit?
+
+- **H1:** higher BMI is associated with higher inflammatory protein levels.
+- **H2:** the association between BMI and inflammatory protein levels differs between CMV-seronegative and CMV-seropositive donors (BMI × CMV interaction).
+
+**Data.** Sound Life cohort (Gong *et al.*, 2025): 867 plasma samples from 96 donors, Olink Explore 1536 (1472 proteins, NPX on log2 scale). Place `sample_metadata.csv`, `proteins_npx_raw.csv` and `protein_annotation.csv` in a folder `data/` next to this file and knit. The document writes `data_donor.csv` (input for Part 4, `Part4_ML.ipynb`) and the figures in `figures/`.
+
+**Structure.**
+
+| Step | What | Why |
+|---|---|---|
+| 1.1–1.9 | exploration, preprocessing, QC | data ready for analysis, decisions documented |
+| 1.10 | one baseline sample per donor, 20 proteins | independent observations |
+| 2.1–2.6 | **Part 2:** one outcome (inflammation score), H1 and H2 models, assumptions, sensitivity, Figure 1 | multivariable hypothesis test |
+| 3.1–3.3 | **Part 3:** the BMI contrast for each of the 20 proteins, Benjamini–Hochberg FDR, volcano plots (Figure 2), diagnostics | multiple testing study |
+
+# Part 1 – Data exploration, preprocessing and quality control
+
+## 1.1 Packages and seed
+
+::: note
+**Why?** All packages are loaded once at the top, so it is clear what is needed. The seed makes everything that uses randomness reproducible. `skimr` and `moments` are optional: if they are not installed, the code uses a simple alternative so the document always runs.
+:::
+
+```{r packages}
+# install.packages(c("tidyverse", "broom", "ggrepel", "corrplot", "patchwork", "car", "skimr", "moments"))  # once
+# BiocManager::install("ComplexHeatmap")                                                # once
+library(tidyverse)
+library(broom)           # tidy model output (estimates, CIs, p-values)
+library(ggrepel)         # non-overlapping labels in the volcano plots
+library(ComplexHeatmap)  # heatmap
+library(corrplot)        # correlation plot
+library(patchwork)       # combine plots (figure 2); car::vif() is used for the VIF
+
+# skewness(): from 'moments' if installed, otherwise the same formula written out
+skewness <- if (requireNamespace("moments", quietly = TRUE)) moments::skewness else
+  function(x, na.rm = TRUE) { if (na.rm) x <- x[!is.na(x)]; m <- mean(x); mean((x - m)^3) / mean((x - m)^2)^1.5 }
+
+theme_set(theme_classic())
+set.seed(2026)
+dir.create("figures", showWarnings = FALSE)
+```
+
+## 1.2 Reading the data and first inspection
+
+::: note
+**Why?** Before analysing anything we need to know how many samples and proteins there are, which variable types we have, and whether the three files match. `npx` and `meta` must list the samples in **exactly the same order**: the PCA and heatmap below simply place metadata next to the protein values. `stopifnot()` stops the document if this is not the case.
+:::
+
+```{r read}
+annot <- read_csv("data/protein_annotation.csv", show_col_types = FALSE)
+npx   <- read_csv("data/proteins_npx_raw.csv",  show_col_types = FALSE)
+meta  <- read_csv("data/sample_metadata.csv",   show_col_types = FALSE)
+
+dim(annot); dim(npx); dim(meta)
+stopifnot(identical(npx$sample_kit_id, meta$sample_kit_id))   # same samples, same order
+
+str(npx[, 1:5])                                   # first columns only (npx has > 1400 columns)
+glimpse(meta[, 1:12])
+if (requireNamespace("skimr", quietly = TRUE)) skimr::skim(meta)
+```
+
+## 1.3 Short names and data structure
+
+::: note
+**Why?** Short names (`donor`, `batch`, …) make the code readable, and categorical variables become factors. **Key question:** how many *independent* persons do we have? The 867 samples come from 96 donors (median 10 per person). Treating repeated samples of the same person as independent observations is **pseudoreplication**: standard errors become too small and p-values too optimistic. We therefore use one sample per donor later on.
+:::
+
+```{r rename}
+meta <- meta %>%
+  mutate(sample    = sample_kit_id,
+         donor     = subject.subjectGuid,
+         cohort    = cohort.cohortGuid,
+         sex       = factor(subject.biologicalSex),
+         age       = sample.subjectAgeAtDraw,
+         age_group = factor(subject.ageGroup, levels = c("Young Adult", "Older Adult")),
+         cmv       = factor(cmv_status),
+         visit     = sample.visitName,
+         days      = sample.daysSinceFirstVisit,
+         batch     = factor(olink_batch_id),
+         plate     = factor(olink_plate_id))
+
+overview <- tibble(Samples  = nrow(npx),
+                   Donors   = n_distinct(meta$donor),
+                   Proteins = ncol(npx) - 1,               # minus the sample ID column
+                   Panels   = n_distinct(annot$panel),
+                   Batches  = n_distinct(meta$batch))
+overview
+meta %>% count(donor) %>% summarise(min = min(n), median = median(n), max = max(n))
+annot %>% count(panel, sort = TRUE)
+```
+
+## 1.4 Merging duplicate assays
+
+::: note
+**Why?** Some proteins appear under two names in `npx` (column `same_assay_as` in the annotation): old and new gene name of the same assay. If the two columns **complement** each other (exactly one of them is filled in for every sample), they can be merged without loss using `coalesce()`. We check this by counting samples with a value in *both* columns and in *neither*; both counts must be 0.
+:::
+
+```{r aliases}
+pairs <- annot %>%
+  filter(!is.na(same_assay_as)) %>%
+  transmute(name1 = pmin(protein, same_assay_as), name2 = pmax(protein, same_assay_as)) %>%
+  distinct()
+
+pairs %>% mutate(both_measured = map2_int(name1, name2, ~ sum(!is.na(npx[[.x]]) & !is.na(npx[[.y]]))),
+                 both_missing  = map2_int(name1, name2, ~ sum( is.na(npx[[.x]]) &  is.na(npx[[.y]]))))
+
+for (i in seq_len(nrow(pairs))) {
+  a <- pairs$name1[i]; b <- pairs$name2[i]
+  keep <- if (sum(!is.na(npx[[a]])) >= sum(!is.na(npx[[b]]))) a else b   # keep the name with most values
+  drop <- if (keep == a) b else a
+  npx[[keep]] <- coalesce(npx[[keep]], npx[[drop]])
+  npx[[drop]] <- NULL
+}
+n_proteins <- ncol(npx) - 1
+n_proteins                                       # 1472 proteins (+ the ID column)
+annot <- annot %>% filter(protein %in% colnames(npx))
+```
+
+## 1.5 Missing values, LOD and the protein filter
+
+::: note
+**Why?** Two kinds of unreliable measurements:
+
+- **Missing values (NA):** we also look *per batch*. A protein missing in all samples of one batch points to a technical problem of that run (structurally missing, not MCAR). We do **not impute**: that would create 144 made-up values per protein.
+- **Below the limit of detection (LOD):** the protein level is so low that the measurement is mostly noise.
+
+**Filter (fixed beforehand, without looking at BMI or CMV):** Inflammation panel, ≤ 20% missing, ≤ 20% below LOD, variance > 0. Because the filter does not depend on the outcome, it cannot make later tests over-optimistic.
+:::
+
+```{r missing}
+na_npx <- 100 * colMeans(is.na(select(npx, -sample_kit_id)))
+summary(na_npx)
+
+# Missing per batch: proteins that are missing in ALL samples of a batch
+na_by_batch <- sapply(split(as.data.frame(is.na(select(npx, -sample_kit_id))), meta$batch), colSums)
+batch_n     <- table(meta$batch)[colnames(na_by_batch)]
+full_missing <- na_by_batch[apply(na_by_batch, 1, function(r) any(r == batch_n & r > 0)), , drop = FALSE]
+n_full_missing_all <- nrow(full_missing)
+infl_full_missing  <- intersect(rownames(full_missing), annot$protein[annot$panel == "Inflammation"])
+n_full_missing_all; infl_full_missing
+batch_n
+```
+
+```{r filter}
+drempel <- list(max_na_protein = 20, max_belowLOD = 20)
+
+inflammation <- annot %>%
+  filter(panel == "Inflammation", protein %in% colnames(npx)) %>%
+  distinct(protein, .keep_all = TRUE) %>%
+  mutate(pct_missing_data = 100 * map_dbl(protein, ~ mean(is.na(npx[[.x]]))))
+
+inflammation_filtered <- inflammation %>%
+  filter(pct_below_lod <= drempel$max_belowLOD, pct_missing_data <= drempel$max_na_protein)
+
+features <- inflammation_filtered$protein
+features <- features[map_lgl(features, ~ var(npx[[.x]], na.rm = TRUE) > 0)]   # drop zero-variance proteins
+n_infl <- nrow(inflammation); n_features <- length(features)
+cat("Inflammation proteins:", n_infl, "| after filtering:", n_features, "\n")
+
+inflammation %>%
+  select(protein, pct_missing_data, pct_below_lod) %>%
+  pivot_longer(-protein, names_to = "QC_measure", values_to = "Percentage") %>%
+  ggplot(aes(Percentage)) +
+  geom_histogram(bins = 30, fill = "grey70", colour = "white") +
+  geom_vline(xintercept = 20, linetype = "dashed", colour = "red") +
+  facet_wrap(~ QC_measure, scales = "free_y") +
+  labs(x = "Percentage of measurements (%)", y = "Number of proteins")
+```
+
+::: note
+**Result:** `r n_full_missing_all` proteins (all panels) are missing in all `r batch_n[["Q-04064"]]` samples of batch Q-04064, `r length(infl_full_missing)` of them from the Inflammation panel (`r paste(infl_full_missing, collapse = ", ")`). After filtering, `r n_features` of the `r n_infl` Inflammation proteins remain.
+:::
+
+## 1.6 Distribution of NPX values
+
+::: note
+**Why?** NPX values are already **normalized and log2-transformed** by Olink, so no further log transformation is applied (NPX values can be negative). A skewness around 0 means a symmetric distribution. Note that linear regression assumes normally distributed **residuals**, not raw values; this is checked on the models in Parts 2 and 3.
+:::
+
+```{r distribution}
+summary(unlist(select(npx, -sample_kit_id)))      # all NPX values as one numeric vector
+skew <- map_dbl(features, ~ skewness(npx[[.x]], na.rm = TRUE))
+summary(skew)
+
+npx %>% select(all_of(head(features, 9))) %>%
+  pivot_longer(everything()) %>%
+  ggplot(aes(value)) + geom_density(fill = "grey70") +
+  facet_wrap(~ name, scales = "free") + labs(x = "NPX (log2)", y = "Density")
+```
+
+## 1.7 PCA: technical or biological variation?
+
+::: note
+**Why?** A PCA summarizes the proteins in a few axes that capture most variation. Do samples cluster by **batch** (technical) or by age, sex or CMV (biological)? `prcomp()` cannot handle missing values, so all proteins **without** missing values are used, centered and scaled so that every protein counts equally. The R² of `PC ~ batch` gives the share of variation on an axis explained by batch.
+:::
+
+```{r pca}
+protein_cols <- setdiff(names(npx), "sample_kit_id")
+complete     <- protein_cols[colSums(is.na(npx[protein_cols])) == 0]
+n_complete   <- length(complete)
+
+pca <- prcomp(npx[complete], center = TRUE, scale. = TRUE)
+ve  <- 100 * pca$sdev^2 / sum(pca$sdev^2)
+pca_data <- as_tibble(pca$x[, 1:2]) %>% bind_cols(meta %>% select(batch, age_group, sex, cmv))
+
+r2_pc1 <- summary(lm(PC1 ~ batch, data = pca_data))$r.squared
+r2_pc2 <- summary(lm(PC2 ~ batch, data = pca_data))$r.squared
+cat(sprintf("%d complete proteins | PC1 %.1f%%, PC2 %.1f%% | batch R2: PC1 %.2f, PC2 %.2f\n",
+            n_complete, ve[1], ve[2], r2_pc1, r2_pc2))
+
+ggplot(pca_data, aes(PC1, PC2, colour = batch)) + geom_point(alpha = 0.7) +
+  labs(x = sprintf("PC1 (%.1f%%)", ve[1]), y = sprintf("PC2 (%.1f%%)", ve[2]), colour = "Batch")
+
+table(meta$batch, meta$age_group); table(meta$batch, meta$sex); table(meta$batch, meta$cmv)
+```
+
+::: note
+**Heatmap.** A second look at the same question: do samples cluster by CMV, age, sex or batch based on the `r n_features` filtered Inflammation proteins (z-scores per protein)?
+:::
+
+```{r heatmap, fig.width = 9, fig.height = 6}
+mat <- t(scale(as.matrix(npx[, features])))          # proteins as rows, samples as columns, z-scores
+mat <- mat[complete.cases(mat), , drop = FALSE]       # heatmap clustering cannot handle NA
+ha  <- HeatmapAnnotation(CMV = meta$cmv, Age = meta$age_group, Sex = meta$sex, Batch = meta$batch)
+Heatmap(mat, name = "Z-score", top_annotation = ha, show_column_names = FALSE, show_row_names = FALSE,
+        clustering_distance_columns = "pearson", column_title = "Inflammatory protein profiles")
+```
+
+::: note
+**Result:** samples cluster clearly by batch: batch explains `r round(100 * r2_pc1)`% of the variation on PC1 and `r round(100 * r2_pc2)`% on PC2. Batches also differ in age and sex, so part of this may be biological. **Consequence:** batch is a potential nuisance factor; Part 2 checks whether results change when adjusting for batch (step 2.5).
+:::
+
+## 1.8 Sample-level quality control
+
+::: note
+**Why?** A sample with an unusual profile (much lower median or much larger spread than the rest) may reflect a technical error and could drive a result. We compute the median and interquartile range (IQR) of all NPX values per sample and compare batches.
+:::
+
+```{r sample_qc}
+qc <- tibble(sample     = npx$sample_kit_id,
+             median_npx = apply(select(npx, -sample_kit_id), 1, median, na.rm = TRUE),
+             iqr_npx    = apply(select(npx, -sample_kit_id), 1, IQR,    na.rm = TRUE)) %>%
+  bind_cols(meta %>% select(donor, batch, visit))
+
+ggplot(qc, aes(median_npx, iqr_npx, colour = batch)) + geom_point(alpha = 0.7) +
+  labs(x = "Median NPX per sample", y = "IQR of NPX values")
+qc %>% group_by(batch) %>% summarise(median_of_median = median(median_npx), sd_of_median = sd(median_npx),
+                                     median_of_iqr = median(iqr_npx))
+```
+
+::: note
+**Result:** batch Q-04064 has clearly lower median NPX values and a smaller IQR, another sign of a batch effect. No sample deviates so strongly within its batch that it should be removed; all samples are kept.
+:::
+
+## 1.9 Metadata: are BMI and CMV available?
+
+::: note
+**Why?** The research question involves BMI and CMV; if they are often missing, donors are lost. We also check impossible values: a BMI of 0 must not enter the analysis.
+:::
+
+```{r metadata}
+meta %>% summarise(BMI_missing = sum(is.na(am.bmi)), CMV_missing = sum(is.na(cmv)),
+                   age_missing = sum(is.na(age_group)), sex_missing = sum(is.na(sex)))
+summary(meta$am.bmi)
+bmi_zero <- meta %>% filter(am.bmi == 0) %>% select(sample, donor, visit, am.bmi)
+bmi_zero                                          # impossible values: check they are not used later
+table(meta$age_group, meta$cmv)
+
+meta %>% group_by(donor) %>%
+  summarise(has_BMI = any(!is.na(am.bmi)), has_CMV = any(!is.na(cmv)), .groups = "drop") %>%
+  summarise(donors = n(), with_BMI = sum(has_BMI), with_CMV = sum(has_CMV), both = sum(has_BMI & has_CMV))
+```
+
+
+## 1.10 One baseline sample per donor and the 20 proteins
+
+::: note
+**Why one sample per donor?** Independent observations (see 1.3). **Why Day 0?** It is before influenza vaccination, so free of vaccination effects, and every donor counts equally. There are two kinds of Day 0 visits (`Flu Year 1 Day 0` and `Immune Variation Day 0`); the **earliest** one per donor is used, and `visit` is included as a covariate later.
+
+**Why 20 proteins?** To limit the number of tests, we selected the filtered Inflammation proteins with the lowest percentage below the LOD. The selection does not use BMI or CMV (no selection bias). Note: many proteins (243, see output) have 0% below the LOD; for these ties, the order in the annotation (alphabetical) decides. The selection is therefore not biologically motivated and contains no classical cytokines such as IL-6 or TNF.
+
+**Output:** `data_donor.csv` = 84 donors × 20 proteins + covariates (including `batch`). Part 4 (Python) reads exactly this file.
+:::
+
+```{r baseline}
+baseline <- meta %>%
+  filter(str_detect(visit, "Day 0")) %>%
+  arrange(donor, days) %>%
+  group_by(donor) %>% slice(1) %>% ungroup()
+
+no_day0  <- setdiff(unique(meta$donor), baseline$donor)
+n_base   <- nrow(baseline)
+n_no_bmi <- sum(is.na(baseline$am.bmi))
+cat("Donors with a Day 0 sample:", n_base, "| without:", no_day0, "| without BMI at Day 0:", n_no_bmi, "\n")
+
+# 20 proteins: lowest % below LOD among the filtered Inflammation proteins (ties: order in the annotation)
+n_lod0 <- sum(inflammation_filtered$pct_below_lod == 0 & inflammation_filtered$protein %in% features)
+top20 <- annot %>%
+  filter(panel == "Inflammation", protein %in% features, pct_below_lod < 20) %>%
+  arrange(pct_below_lod) %>%
+  slice(1:20)
+selected_proteins <- top20$protein
+cat("Filtered proteins with 0% below LOD:", n_lod0, "\nSelected:", paste(selected_proteins, collapse = ", "), "\n")
+
+# Analysis set: one row per donor, explicit reference categories (young, CMV-negative, female, Flu Year 1 Day 0)
+data_donor <- baseline %>%
+  filter(!is.na(am.bmi)) %>%
+  select(sample_kit_id, donor, visit, batch, am.bmi, cmv_status, subject.ageGroup, subject.biologicalSex) %>%
+  inner_join(npx %>% select(sample_kit_id, all_of(selected_proteins)), by = "sample_kit_id") %>%
+  mutate(subject.ageGroup      = factor(subject.ageGroup, levels = c("Young Adult", "Older Adult")),
+         cmv_status            = factor(cmv_status, levels = c("Negative", "Positive")),
+         subject.biologicalSex = factor(subject.biologicalSex, levels = c("Female", "Male")),
+         visit                 = factor(visit, levels = c("Flu Year 1 Day 0", "Immune Variation Day 0")),
+         batch                 = droplevels(batch))
+write.csv(data_donor, "data_donor.csv", row.names = FALSE)     # input for Part 4 (Python)
+
+stopifnot(!any(duplicated(data_donor$donor)), sum(is.na(data_donor)) == 0, min(data_donor$am.bmi) > 0)
+n_donors <- nrow(data_donor)
+visit_n  <- table(data_donor$visit)
+cmv_n    <- table(data_donor$cmv_status)
+c(donors = n_donors, visit_n, cmv_n)
+```
+
+::: note
+**Checks:** every donor appears once, there are no missing values, and the samples with BMI = 0 (Day 7 visits) are not included. The baseline samples come from `r n_distinct(data_donor$batch)` batches; batch Q-04064 contains no baseline samples, so its missing proteins do not affect the analysis set.
+
+**Exploring the 20 proteins:** how strongly are they correlated, and do donors separate on the first principal components by CMV, age, sex or BMI? No visible separation does not mean there is no association: PCA captures the largest variation, not the variation linked to one characteristic.
+:::
+
+```{r correlation, fig.width = 6, fig.height = 6}
+cor_matrix <- cor(select(data_donor, all_of(selected_proteins)), method = "spearman")
+mean_cor   <- mean(cor_matrix[upper.tri(cor_matrix)])
+corrplot(cor_matrix, method = "color", type = "upper", tl.cex = 0.6)
+cat("Mean pairwise Spearman correlation:", round(mean_cor, 2), "\n")
+```
+
+```{r pca20, fig.width = 9, fig.height = 7}
+pca20 <- prcomp(select(data_donor, all_of(selected_proteins)), scale. = TRUE)
+pca20_data <- as_tibble(pca20$x[, 1:2]) %>%
+  bind_cols(data_donor %>% select(cmv_status, subject.ageGroup, subject.biologicalSex, am.bmi))
+p_pca <- function(var, lab) ggplot(pca20_data, aes(PC1, PC2, colour = .data[[var]])) +
+  geom_point(size = 2, alpha = 0.8) + labs(colour = lab)
+wrap_plots(p_pca("cmv_status", "CMV status"), p_pca("subject.ageGroup", "Age group"),
+           p_pca("subject.biologicalSex", "Sex"),
+           p_pca("am.bmi", "BMI") + scale_colour_gradient(low = "blue", high = "red"), ncol = 2)
+```
+
+# Part 2 – Multivariable hypothesis test
+
+::: note
+**Assignment:** one research question, **one outcome** and at least two explanatory variables (or an interaction). Our question: is BMI associated with inflammatory proteins (H1), and does this association differ by CMV serostatus (H2)?
+
+**Outcome: one inflammation score** = the mean of the z-standardized NPX values of the 20 proteins. z-scores make every protein count equally; the score is fixed in advance (no proteins or signs chosen based on their association with BMI, which would be circular).
+
+**Two models:**
+
+- **H1:** `score ~ BMI + CMV + age group + sex + visit`; the BMI coefficient is the adjusted BMI effect.
+- **H2:** the same model **with** `BMI × CMV`; the interaction term is the *difference in slope* between CMV-positive and CMV-negative donors. In this model the BMI coefficient is the slope in CMV-negative donors only, so H1 is assessed in the model without interaction.
+
+Age group and sex are potential **confounders** (related to both BMI and inflammation); `visit` adjusts for the two types of Day 0 visit.
+:::
+
+## 2.1 The inflammation score
+
+```{r score, fig.width = 5, fig.height = 3.2}
+data_donor <- data_donor %>%
+  mutate(score = rowMeans(scale(as.matrix(select(., all_of(selected_proteins))))))
+summary(data_donor$score)
+ggplot(data_donor, aes(score)) + geom_histogram(bins = 20, fill = "grey70", colour = "white") +
+  labs(x = "Inflammation score (mean z-score of 20 proteins)", y = "Number of donors")
+```
+
+::: note
+**Result:** the score is roughly symmetric around 0. The mean pairwise correlation between the 20 proteins is `r round(mean_cor, 2)`: they partly measure the same signal, but not completely.
+:::
+
+## 2.2 H1: is BMI associated with the score?
+
+```{r h1}
+fit_h1 <- lm(score ~ am.bmi + cmv_status + subject.ageGroup + subject.biologicalSex + visit, data = data_donor)
+tidy(fit_h1, conf.int = TRUE) %>% mutate(across(where(is.numeric), ~ signif(.x, 3)))
+h1 <- tidy(fit_h1, conf.int = TRUE) %>% filter(term == "am.bmi")
+fmt_p <- function(p) if (p < 0.001) "p < 0.001" else paste("p =", signif(p, 2))   # p-values for the text
+r2_h1 <- summary(fit_h1)$r.squared
+age_h1 <- tidy(fit_h1) %>% filter(term == "subject.ageGroupOlder Adult")
+c(beta = h1$estimate, low = h1$conf.low, high = h1$conf.high, p = h1$p.value, R2 = r2_h1)
+```
+
+::: note
+**Interpretation:** each additional kg/m² of BMI is associated with a `r sprintf("%.3f", h1$estimate)` SD higher score (95% CI `r sprintf("%.3f", h1$conf.low)`–`r sprintf("%.3f", h1$conf.high)`, `r fmt_p(h1$p.value)`), i.e. `r sprintf("%.2f", 10 * h1$estimate)` SD for 10 kg/m², at equal age group, sex, CMV status and visit. Older donors also have a higher score (β = `r sprintf("%.2f", age_h1$estimate)`), which justifies age as a covariate. The model explains `r round(100 * r2_h1)`% of the variance.
+:::
+
+## 2.3 H2: does the BMI effect differ by CMV status?
+
+```{r h2}
+fit_h2 <- lm(score ~ am.bmi * cmv_status + subject.ageGroup + subject.biologicalSex + visit, data = data_donor)
+h2 <- tidy(fit_h2, conf.int = TRUE) %>% filter(term == "am.bmi:cmv_statusPositive")
+h2 %>% mutate(across(where(is.numeric), ~ signif(.x, 3)))
+anova(fit_h1, fit_h2)                       # same test as the interaction term (F = t^2)
+```
+
+::: note
+**Interpretation:** the difference in slope between CMV-positive and CMV-negative donors is `r sprintf("%.3f", h2$estimate)` (95% CI `r sprintf("%.3f", h2$conf.low)` to `r sprintf("%.3f", h2$conf.high)`, p = `r round(h2$p.value, 2)`). There is **no evidence** that CMV modifies the BMI effect; with 84 donors the power to detect an interaction is limited, so this does not prove that there is no effect.
+:::
+
+## 2.4 Assumptions of the H1 model
+
+::: note
+**Why?** P-values and confidence intervals are only valid if the linear regression assumptions hold approximately: linearity, normally distributed residuals, constant variance, no highly influential donors, and no strong multicollinearity (VIF).
+:::
+
+```{r assumptions, fig.width = 8, fig.height = 6.5}
+par(mfrow = c(2, 2)); plot(fit_h1); par(mfrow = c(1, 1))
+shapiro_h1 <- shapiro.test(residuals(fit_h1))$p.value
+cook_h1    <- max(cooks.distance(fit_h1))
+vif_h1     <- max(car::vif(fit_h1))
+c(shapiro_p = round(shapiro_h1, 3), max_cook = round(cook_h1, 2), max_VIF = round(vif_h1, 2))
+```
+
+::: note
+**Result:** Shapiro–Wilk p = `r round(shapiro_h1, 2)`, largest Cook's distance `r round(cook_h1, 2)`, largest VIF `r round(vif_h1, 2)`; the residual plots show no pattern. The assumptions are reasonably met.
+:::
+
+## 2.5 Sensitivity analyses
+
+::: note
+**Why?** A conclusion is stronger if it does not depend on one choice.
+
+- **Unadjusted model (BMI only):** how much does adjustment for confounders change the BMI effect?
+- **Batch instead of visit:** step 1.7 showed a strong batch effect, which `visit` captures only partly.
+:::
+
+```{r sensitivity}
+crude  <- tidy(lm(score ~ am.bmi, data = data_donor), conf.int = TRUE) %>% filter(term == "am.bmi")
+batchm <- tidy(lm(score ~ am.bmi + cmv_status + subject.ageGroup + subject.biologicalSex + batch, data = data_donor),
+               conf.int = TRUE) %>% filter(term == "am.bmi")
+bind_rows(`adjusted (main)` = h1, crude = crude, `batch instead of visit` = batchm, .id = "model") %>%
+  select(model, estimate, conf.low, conf.high, p.value) %>% mutate(across(where(is.numeric), ~ signif(.x, 3)))
+```
+
+## 2.6 Figure 1
+
+::: note
+**Figure 1** shows both hypotheses at once: the slope (H1) and whether it differs between CMV groups (H2). Because age is strongly related to the score, the score is shown **adjusted** for age group, sex and visit (residual of `score ~ age + sex + visit`, plus the mean). Lines are linear fits per CMV group with 95% confidence bands.
+:::
+
+```{r figure1, fig.width = 6, fig.height = 4}
+data_donor$score_adj <- residuals(lm(score ~ subject.ageGroup + subject.biologicalSex + visit, data = data_donor)) +
+  mean(data_donor$score)
+fig1 <- ggplot(data_donor, aes(am.bmi, score_adj, colour = cmv_status, fill = cmv_status)) +
+  geom_point(size = 2, alpha = 0.8) +
+  geom_smooth(method = "lm", formula = y ~ x, alpha = 0.15) +
+  scale_colour_manual(values = c(Negative = "#1f77b4", Positive = "#d62728")) +
+  scale_fill_manual(values = c(Negative = "#1f77b4", Positive = "#d62728")) +
+  labs(x = expression(BMI ~ (kg/m^2)), y = "Adjusted inflammation score",
+       colour = "CMV status", fill = "CMV status") +
+  theme(legend.position = "top")
+fig1
+ggsave("figures/fig1_score_bmi.png", fig1, width = 6, height = 4, dpi = 300)
+```
+
+# Part 3 – Multiple testing study
+
+::: note
+**Assignment:** the same test across at least 20 features, with **one contrast** per feature, uninformative features removed beforehand with a criterion that does **not** depend on the outcome, the number of tested features reported, and a multiple testing correction.
+
+- **Features:** the 20 proteins from 1.10 (selected from `r n_features` filtered proteins on LOD, missingness and variance; none of these criteria uses BMI or CMV).
+- **Model per protein:** `NPX ~ BMI + CMV + age group + sex + visit` (the H1 model of Part 2).
+- **Contrast:** the BMI effect; as a secondary, exploratory contrast the BMI × CMV interaction per protein.
+
+**Why correct?** With 20 tests at α = 0.05, one false positive is expected by chance. Bonferroni controls the family-wise error rate (strict); Benjamini–Hochberg controls the false discovery rate (expected share of false positives among significant results), which suits a screen. The two contrasts are corrected separately. BH-adjusted p-values are monotone, so consecutive proteins can share the same value.
+:::
+
+## 3.1 Models per protein and BH correction
+
+```{r per_protein}
+fit_protein <- function(protein, rhs) lm(as.formula(paste0("`", protein, "` ~ ", rhs)), data = data_donor)
+rhs_bmi <- "am.bmi + cmv_status + subject.ageGroup + subject.biologicalSex + visit"
+rhs_int <- "am.bmi * cmv_status + subject.ageGroup + subject.biologicalSex + visit"
+get_term <- function(fits, which_term) {
+  map_dfr(fits, ~ tidy(.x, conf.int = TRUE) %>% filter(term == which_term) %>% mutate(N = nobs(.x)), .id = "Protein")
+}
+fits_bmi <- map(set_names(selected_proteins), fit_protein, rhs = rhs_bmi)
+fits_int <- map(set_names(selected_proteins), fit_protein, rhs = rhs_int)
+res_bmi <- get_term(fits_bmi, "am.bmi") %>% mutate(FDR = p.adjust(p.value, method = "BH"),
+                                                   Bonferroni = p.adjust(p.value, method = "bonferroni"))
+res_int <- get_term(fits_int, "am.bmi:cmv_statusPositive") %>% mutate(FDR = p.adjust(p.value, method = "BH"))
+
+res_bmi %>% select(Protein, N, estimate, conf.low, conf.high, p.value, FDR) %>% arrange(p.value) %>%
+  mutate(across(where(is.numeric), ~ signif(.x, 3)))
+
+n_tested  <- nrow(res_bmi)
+n_nom     <- sum(res_bmi$p.value < 0.05)
+n_sig     <- sum(res_bmi$FDR < 0.05)
+n_bonf    <- sum(res_bmi$Bonferroni < 0.05)
+sig_up    <- res_bmi %>% filter(FDR < 0.05, estimate > 0) %>% arrange(FDR) %>% pull(Protein)
+sig_dn    <- res_bmi %>% filter(FDR < 0.05, estimate < 0) %>% arrange(FDR) %>% pull(Protein)
+n_sig_int <- sum(res_int$FDR < 0.05)
+min_fdr_int <- min(res_int$FDR)
+c(tested = n_tested, nominal = n_nom, FDR = n_sig, Bonferroni = n_bonf, interaction_FDR = n_sig_int)
+write.csv(res_bmi, "output_part3_bmi.csv", row.names = FALSE)
+```
+
+::: note
+**Interpretation:** `estimate` is the change in NPX (log2 scale) per kg/m² BMI; 0.04 per kg/m² means 0.4 NPX higher for 10 BMI units, about 2^0.4^ = 1.3 times as much protein. Of the `r n_tested` proteins, `r n_nom` are nominally significant, `r n_sig` after FDR correction and `r n_bonf` after Bonferroni correction. Correct wording: "after correction for multiple testing, BMI is associated with …", not "BMI causes …".
+:::
+
+## 3.2 Volcano plots (Figure 2)
+
+::: note
+**Why?** A volcano plot shows all tests at once: horizontally the **size and direction** of the effect, vertically the **strength of evidence** (−log10 FDR). Points above the red dashed line (FDR = 0.05) are significant.
+:::
+
+```{r volcano, fig.width = 10, fig.height = 4.6}
+volcano <- function(res, xlab, title) {
+  ggplot(res, aes(estimate, -log10(FDR))) +
+    geom_vline(xintercept = 0, colour = "grey80") +
+    geom_hline(yintercept = -log10(0.05), linetype = "dashed", colour = "red") +
+    geom_point(aes(colour = FDR < 0.05), size = 2.5) +
+    geom_text_repel(aes(label = Protein), size = 2.8, max.overlaps = 20, na.rm = TRUE) +
+    scale_colour_manual(values = c(`FALSE` = "grey50", `TRUE` = "#c62828"),
+                        labels = c(`FALSE` = "FDR >= 0.05", `TRUE` = "FDR < 0.05"), name = NULL, drop = FALSE) +
+    labs(x = xlab, y = expression(-log[10](FDR)), title = title) +
+    theme(legend.position = "bottom", plot.title = element_text(size = 11))
+}
+fig2 <- volcano(res_bmi, "BMI effect (change in NPX per kg/m2)", "A. BMI associations") +
+        volcano(res_int %>% mutate(Protein = ifelse(rank(p.value) <= 5, Protein, NA)),   # label the 5 smallest p only
+                "Difference in BMI slope (CMV+ vs CMV-)", "B. BMI x CMV interactions")
+fig2
+ggsave("figures/fig2_volcano.png", fig2, width = 10, height = 4.6, dpi = 300)
+```
+
+## 3.3 Model diagnostics per protein
+
+::: note
+**Why also in numbers?** The diagnostics of the 20 BMI models are summarized with a Shapiro–Wilk test on the residuals and the number of influential donors (Cook's distance > 4/n as rule of thumb, > 1 as clearly problematic), followed by the four diagnostic plots per protein.
+:::
+
+```{r diagnostics_summary}
+diag_summary <- map_dfr(fits_bmi, function(f) {
+  cd <- cooks.distance(f)
+  tibble(shapiro_p = shapiro.test(residuals(f))$p.value, n_cook_4n = sum(cd > 4 / nobs(f)), max_cook = max(cd))
+}, .id = "Protein")
+diag_summary %>% arrange(shapiro_p) %>% mutate(across(where(is.numeric), ~ signif(.x, 3)))
+n_nonnormal  <- sum(diag_summary$shapiro_p < 0.05)
+nonnormal    <- diag_summary %>% filter(shapiro_p < 0.05) %>% arrange(shapiro_p) %>% pull(Protein)
+max_cook_all <- max(diag_summary$max_cook)
+c(nonnormal_residuals = n_nonnormal, max_cook = round(max_cook_all, 2))
+```
+
+```{r diagnostics_plots, fig.width = 8, fig.height = 6.5}
+for (protein in names(fits_bmi)) {
+  par(mfrow = c(2, 2), oma = c(0, 0, 2.5, 0))
+  plot(fits_bmi[[protein]], which = c(1, 2, 3, 5))
+  mtext(paste("Model diagnostics:", protein), side = 3, outer = TRUE, line = 0.8, cex = 1.1, font = 2)
+}
+par(mfrow = c(1, 1), oma = c(0, 0, 0, 0))
+```
+
+::: note
+**Result:** residuals deviate significantly from normality in `r n_nonnormal` of the 20 models (`r paste(nonnormal, collapse = ", ")`), mainly because of a few points in the tails (see Q-Q plots). The largest Cook's distance is `r round(max_cook_all, 2)`: no single donor drives a result. With 84 donors the tests are reasonably robust to mild non-normality; no observations were removed.
+:::
+
+# Session information
+
+```{r session}
+sessionInfo()
+```
